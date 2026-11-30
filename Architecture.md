@@ -122,4 +122,38 @@ password类型必须是$argon2id$
 
 用户登录并签发JWT(**JWT = JSON Web Token**，是登录成功后发给前端的一张「加密身份小票」,分为三部分：header(算法类型)/payload(身份信息/不可以放密码)/signature(签名))：
 
-- 在根目录
+- 在对应的后端目录执行安装JWT依赖:
+
+```bash
+pnpm add @nestjs/jwt
+pnpm list @nestjs/jwt
+```
+
+- 配置JWT的环境变量,在api目录下的.env文件输入：
+
+```env
+JWT_SECRET=请替换为随机密钥
+JWT_EXPIRES_IN=1h
+```
+
+随机密钥生成需要在powershell中生成：
+
+```bash
+$bytes = New-Object byte[] 48
+[Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+[Convert]::ToBase64String($bytes)
+```
+
+.env是在本地开发用的(绝对不可git提交)，而.env.example是给外界看的(可以git)，故需要在.env.example中再次写一次。**模板可以提交，但不能包含真实密钥。**
+
+```env
+JWT_SECRET=replace-with-a-long-random-secret //意为随机的
+JWT_EXPIRES_IN=1h
+```
+
+- 创建登录dto：做出传输数据的规矩/规定
+- 修改完dto就应该修改AuthService/AuthController/AuthModule,注册新增的登陆的功能部分
+  - 用户输入错误信息后避免分别返回，应该一并返回Invalid email or password，**这是为了安全考虑，否则攻击者可以通过`用户枚举`筛选出来正确的密码/账户**
+
+Authmode时刻读取Secret采用的是异步的registerAsync此类高效的API，原因是
+ConfigService向来就是异步加载环境变量的，而register直接写就是同步一下就加载完了，异步可以解决这一问题
