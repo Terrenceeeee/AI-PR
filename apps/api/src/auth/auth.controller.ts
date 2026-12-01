@@ -1,12 +1,15 @@
 // 导入 Nest 装饰器：Body获取请求体、Controller控制器、Post请求、HttpCode指定响应码
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
 // 导入我们自己写的Zod校验管道
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 // 导入注册的zod校验规则和自动推导出来的DTO类型
 import { registerSchema, RegisterDto } from './dto/register.dto';
 // 导入AuthService业务服务、返回值类型
 import { AuthService, AuthUserResponse, LoginResponse } from './auth.service';
+import { AuthenticatedUser } from './auth.types';
+import { CurrentUser } from './decorators/current-user.decorator';
 import { loginSchema, LoginDto } from './dto/login.dto';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 // 控制器路由前缀：所有接口路径都是 /auth/xxx
 @Controller('auth')
@@ -30,5 +33,11 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   login(@Body(new ZodValidationPipe(loginSchema)) input: LoginDto): Promise<LoginResponse> {
     return this.authService.login(input);
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  getCurrentUser(@CurrentUser() user: AuthenticatedUser): AuthenticatedUser {
+    return user;
   }
 }

@@ -120,6 +120,8 @@ phase23@example.com   $argon2id$v=19$m=65536,t=
 password类型必须是$argon2id$
 ```
 
+## JWT的设计
+
 用户登录并签发JWT(**JWT = JSON Web Token**，是登录成功后发给前端的一张「加密身份小票」,分为三部分：header(算法类型)/payload(身份信息/不可以放密码)/signature(签名))：
 
 - 在对应的后端目录执行安装JWT依赖:
@@ -157,3 +159,53 @@ JWT_EXPIRES_IN=1h
 
 Authmode时刻读取Secret采用的是异步的registerAsync此类高效的API，原因是
 ConfigService向来就是异步加载环境变量的，而register直接写就是同步一下就加载完了，异步可以解决这一问题
+
+- JWT鉴权守卫
+
+```
+请求到达 NestJS
+→ JwtAuthGuard.canActivate()
+→ 读取 Authorization
+→ 提取 Bearer Token
+→ 验证 JWT 签名
+→ 验证过期时间
+→ 验证 Payload 基本结构
+→ 根据 sub 查询数据库用户
+→ 生成安全用户对象
+→ 写入 request.user
+→ 允许 Controller 执行
+```
+
+`验证token后仍要查询数据库`：JWT 负责证明“这个 Token 是服务器签发的”，数据库负责确认“这个用户现在仍有效”
+并且要修改其他的相关文件：
+
+- 创建一个CurrentUser装饰器：目的是有这个之后就可以直接应用该类别`@CurrentUser() user: AuthenticatedUser`,这样就可以无需让controller知道用户是如何放进请求对象的
+  职责分离：
+  Guard → 验证用户并设置 request.user
+  Decorator → 从 request.user 取出用户
+  Controller → 使用用户完成业务
+
+```ts
+// 导入创建参数装饰器的工具、执行上下文、未授权异常
+import { createParamDecorator, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+// 导入之前守卫里定义好的扩展Request类型（里面包含user字段）
+import { AuthenticatedRequest } from '../guards/jwt-auth.guard';
+
+// 创建自定义参数装饰器 CurrentUser
+export const CurrentUser = createParamDecorator(
+  // 第一个参数 _data：装饰器传进来的自定义参数，这里我们不用，标记为unknown
+  // 第二个参数 context：请求执行上下文，可以拿到request、controller信息
+  (_data: unknown, context: ExecutionContext) => {
+    // 从上下文取出http请求对象，指定为我们扩展后的AuthenticatedRequest类型
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+
+    // 如果request上没有挂载user，说明守卫没放行、没有登录用户
+    if (!request.user) {
+      throw new UnauthorizedException('Authenticated user is unavailable');
+    }
+
+    // 返回 req.user（就是JwtAuthGuard挂载上去的AuthenticatedUser对象）
+    return request.user;
+  },
+);
+```

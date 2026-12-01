@@ -1,0 +1,53 @@
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Request } from 'express';
+import { UsersService } from '../../users/users.service';
+import { AuthenticatedUser, JwtPayload } from '../auth.types';
+
+export interface AuthenticatedRequest extends Request {
+  user?: AuthenticatedUser;
+}
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly usersService: UsersService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    const authorization = request.headers.authorization;
+    const [type, token, extra] = authorization?.trim().split(/\s+/) ?? [];
+
+    if (type?.toLowerCase() !== 'bearer' || !token || extra !== undefined) {
+      throw new UnauthorizedException('Authentication token is required');
+    }
+
+    let payload: JwtPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+    } catch {
+      throw new UnauthorizedException('Authentication token is invalid or expired');
+    }
+
+    if (typeof payload.sub !== 'string') {
+      throw new UnauthorizedException('Authentication token payload is invalid');
+    }
+
+    const user = await this.usersService.findById(payload.sub);
+    if (!user) {
+      throw new UnauthorizedException('Authenticated user no longer exists');
+    }
+
+    request.user = {
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      role: user.role,
+      createdAt: user.createdAt,
+    };
+
+    return true;
+  }
+}
