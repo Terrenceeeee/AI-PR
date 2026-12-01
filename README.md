@@ -1,22 +1,101 @@
 # PR Sentinel
 
-AI-driven GitHub Pull Request review platform. The repository currently contains the Version 1.0 Phase 1 engineering baseline only.
+PR Sentinel 是一个面向实习生面试展示的 GitHub Pull Request 审核 MVP。用户注册/登录后提交 PR 地址，服务端读取 PR 元数据和 Diff，执行有限规则检查或调用 OpenAI-compatible Chat Completions，最后将任务、运行、事件、报告和问题保存到 MySQL，并在 Vue 页面查看结果。
 
-## Quick start
+## MVP 范围
 
-See [Phase 1 guide](docs/phase-1-engineering-setup.md) for prerequisites, architecture decisions, commands, verification, troubleshooting, and interview notes.
+- Vue 3 + TypeScript + Element Plus 单页工作台：注册、登录、任务列表、创建审核、查看报告。
+- NestJS API：Argon2id 密码哈希、JWT 身份验证、Zod 请求/模型输出校验、任务归属检查。
+- GitHub：校验 GitHub PR URL，读取 PR 元数据、Diff 和变更文件 patch；可按需读取属于该 PR 的文件。
+- 审核：设置 `OPENAI_API_KEY` 时调用兼容 OpenAI Chat Completions 的模型；未设置时使用本地规则检查，并在报告中标记 `local-rules-v1`。
+- Prisma + MySQL：持久化用户、任务、运行、事件、报告和 finding。
+- Compose：MySQL、Redis、Qdrant。当前 MVP 仅实际使用 MySQL；Redis、Qdrant 为后续扩展基础设施。
+
+审核请求目前同步完成，适合本地演示和小型面试项目，不是生产级长任务系统。
+
+## 本地启动（Windows PowerShell）
+
+从仓库根目录 `D:\qianduan\AI-PR` 执行：
 
 ```powershell
 Copy-Item .env.example .env
 Copy-Item apps/api/.env.example apps/api/.env
 Copy-Item apps/web/.env.example apps/web/.env
+```
+
+编辑 `apps/api/.env`，至少将 `JWT_SECRET` 改成随机长值。可在 PowerShell 生成：
+
+```powershell
+$secretBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($secretBytes)
+[Convert]::ToBase64String($secretBytes)
+```
+
+把输出写入 `JWT_SECRET=`。不要把真实 `.env`、GitHub Token 或模型 API Key 提交到 Git。
+
+然后在仓库根目录运行：
+
+```powershell
 pnpm install
 docker compose up -d
 pnpm prisma:generate
+pnpm db:migrate
 pnpm dev
 ```
 
-- Web: http://localhost:5173
-- API liveness: http://localhost:3000/api/health/live
-- API readiness: http://localhost:3000/api/health/ready
-- Qdrant dashboard: http://localhost:6333/dashboard
+- Web：<http://localhost:5173>
+- API liveness：<http://localhost:3000/api/health/live>
+- API readiness：<http://localhost:3000/api/health/ready>
+
+停止 Web/API：在运行 `pnpm dev` 的窗口按 `Ctrl+C`。停止基础设施但保留数据：`docker compose down`。不要随意加 `-v`，它会删除本地数据库卷。
+
+## GitHub 与模型配置
+
+公开仓库通常不需要 `GITHUB_TOKEN`，但未认证的 GitHub API 限额较低。私有仓库需要在 `apps/api/.env` 配置有目标仓库只读权限的 fine-grained token（Pull requests: read、Contents: read），并重启 API。
+
+LLM 是可选的。默认走本地有限规则检查，不会伪称模型审核。启用 OpenAI-compatible API 时在 `apps/api/.env` 设置：
+
+```dotenv
+OPENAI_API_KEY=你的服务端密钥
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o-mini
+```
+
+兼容供应商需支持 `/chat/completions` 和 JSON response format。模型密钥只放后端环境，不放进前端 `.env`。配置后重启 API。
+
+## API 概览
+
+认证：
+
+- `POST /api/auth/register` — 注册，返回脱敏用户数据。
+- `POST /api/auth/login` — 登录，返回 Bearer JWT。
+- `GET /api/auth/me` — 验证登录身份。
+
+审核任务（需要 `Authorization: Bearer <token>`）：
+
+- `POST /api/review-tasks`，Body `{ "prUrl": "https://github.com/owner/repo/pull/123" }`。读取 GitHub PR、创建任务并同步执行一次审核。
+- `GET /api/review-tasks?page=1&pageSize=20` — 当前用户的任务列表。
+- `GET /api/review-tasks/:id` — 当前用户的任务详情及最新报告。
+- `POST /api/github/pull-requests/preview` — 返回 PR 元数据、Diff、最多 100 个变更文件 patch。
+- `POST /api/github/pull-requests/file-content` — 读取该 PR 变更列表内、未删除且不超过 1 MB 的文件。
+
+任务创建是同步接口；网络或 GitHub 查询失败会返回相应错误。审核过程失败时，任务会保存 `FAILED` 状态及原因供详情检查。
+
+## 开发检查
+
+```powershell
+pnpm build
+pnpm lint
+pnpm test
+pnpm prisma:validate
+```
+
+## 数据流
+
+```text
+Vue 工作台 → JWT 认证 API → 校验 GitHub PR URL → GitHub API 读取 PR/Diff
+    → LLM JSON 审核（可选）/本地规则检查 → Zod 校验 → Prisma 保存 task/run/event/report/findings
+    → 用户归属过滤后的列表和详情
+```
+
+更完整的范围说明、已知限制和面试问题见 [Problem.md](Problem.md)。

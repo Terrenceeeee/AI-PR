@@ -19,7 +19,8 @@
     "infra:down": "docker compose down",
     "infra:logs": "docker compose logs -f",
     "prisma:generate": "pnpm --filter @pr-sentinel/api prisma:generate",
-    "prisma:validate": "pnpm --filter @pr-sentinel/api prisma:validate"
+    "prisma:validate": "pnpm --filter @pr-sentinel/api prisma:validate",
+    "db:migrate": "pnpm --filter @pr-sentinel/api prisma:migrate:deploy"
   },
   "devDependencies": {
     "prettier": "3.6.2"

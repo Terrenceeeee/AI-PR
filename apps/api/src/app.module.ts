@@ -5,6 +5,7 @@ import { HealthModule } from './health/health.module';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { ReviewTasksModule } from './review-tasks/review-tasks.module';
+import { GithubModule } from './github/github.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, envFilePath: ['.env', '../../.env'] }),
@@ -13,6 +14,7 @@ import { ReviewTasksModule } from './review-tasks/review-tasks.module';
     UsersModule,
     AuthModule,
     ReviewTasksModule,
+    GithubModule,
   ],
 })
 export class AppModule {}
