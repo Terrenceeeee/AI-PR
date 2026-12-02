@@ -209,3 +209,177 @@ export const CurrentUser = createParamDecorator(
   },
 );
 ```
+
+# PR Sentinel 架构与功能实现
+
+本文按当前仓库代码说明 PR Sentinel 的系统组成、请求链路和实现细节。项目是一个 GitHub Pull Request 审核 MVP，不是生产级多 Agent 平台。面试问题与实际运行状态见 [Problem.md](Problem.md)。
+
+## 1. 项目定位与技术栈
+
+- **Web**：Vue 3 + TypeScript + Vite + Element Plus；Axios 封装 API 请求。当前是单页工作台，主要视图集中在 `App.vue`。
+- **API**：NestJS 11，按 Auth、Users、GitHub、Review Tasks、Health、Database 模块划分；请求 DTO 使用 Zod 校验。
+- **持久化**：Prisma 6 + MySQL 8.4；迁移文件纳入仓库。
+- **审核**：OpenAI-compatible Chat Completions 单次 JSON 请求，或内建本地规则。
+- **Compose 基础设施**：API、Nginx Web、MySQL、Redis、Qdrant。Redis 与 Qdrant 暂未参与实际审核计算，只被健康检查访问。
+
+## 2. 高层结构与调用方向
+
+```text
+浏览器（Vue）
+  └─ Axios + Bearer JWT
+       └─ Nginx（Docker Web，/api 反向代理）
+            └─ NestJS API
+                 ├─ Auth / JwtAuthGuard / Users
+                 ├─ ReviewTasks ── GithubService ── api.github.com
+                 │      └─ ReviewEngine ── OpenAI-compatible API（可选）
+                 │                       └─ 本地 Diff 规则（无模型密钥时）
+                 ├─ Health ── MySQL / Redis / Qdrant
+                 └─ PrismaService ── MySQL
+```
+
+本机开发时，Vite 直接运行在开发服务器，API 默认监听 3000，并允许来自 `http://localhost:5173` 的 CORS 请求。Compose 部署时，Nginx 提供静态前端并把 `/api/` 转发到 API 容器；API 的 3000 端口不映射到宿主机。
+
+## 3. 后端模块职责
+
+### 应用入口与公共配置
+
+`main.ts` 创建 Nest 应用、增加全局 `/api` 前缀、启用 CORS 和关闭钩子，再监听 `PORT`（默认 3000）。`AppModule` 全局加载 ConfigModule 并注册功能模块。请求体参数由 `ZodValidationPipe` 校验；失败返回 400，并包含字段错误信息。
+
+### 用户注册、登录与认证
+
+1. `POST /api/auth/register` 接收邮箱、密码和显示名。Zod 对邮箱 trim/小写化并验证格式，对密码和显示名限制长度，拒绝多余字段。
+2. `AuthService` 使用 Argon2id 对密码进行单向哈希；`UsersService` 创建用户。邮箱唯一索引冲突被转换为 409 `Email is already registered`。
+3. 返回体仅选出用户公开字段，不返回密码哈希。
+4. `POST /api/auth/login` 按邮箱查询用户，使用 Argon2 verify；用户不存在或密码错误统一返回 `Invalid email or password`。成功后签发一小时 Bearer JWT，payload 包含 `sub`、邮箱和角色。
+5. 受保护接口由 `JwtAuthGuard` 解析 Bearer Header、验证签名/过期时间/payload，并按 `sub` 查询数据库用户。Guard 将公开用户对象写入 `request.user`；`@CurrentUser()` 装饰器提供给 Controller 使用。
+6. `GET /api/auth/me` 用于验证当前 Token 并返回当前用户公开信息。Web 将 Token 存于 `localStorage`，每次请求由 Axios interceptor 自动附加 Authorization Header。
+
+验证 Token 后仍查数据库，可及时拒绝已删除账户并读取最新用户资料；代价是每个受保护请求增加一次数据库查询。
+
+### GitHub PR 访问
+
+`GithubService.parsePullRequestUrl()` 只接受规范的 HTTPS `github.com/{owner}/{repo}/pull/{number}` 链接，并拒绝用户名、密码、端口、错误路径和非正数 PR 编号。用户输入不会成为 HTTP 请求主机；服务端固定请求 `https://api.github.com`，可附加服务端 `GITHUB_TOKEN`。
+
+GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将不可达、超时、404、服务端错误和速率限制分别映射为 API 异常；GitHub 速率限制转为 429 并尽可能返回等待秒数。
+
+- PR Preview 并行请求 PR 元数据、Diff、以及 `per_page=100` 的变更文件。返回作者、分支、head SHA、增删行数和文件 patch。
+- 文件内容接口再次确认目标路径确属该 PR 的变更文件，拒绝已删除文件；路径分段编码后，以 PR head SHA 请求 GitHub contents API。仅接受 base64 文本文件，超过 1 MB 拒绝。
+- GitHub 控制器本身要求 JWT 身份验证。
+
+### 审核任务与引擎
+
+`POST /api/review-tasks` 要求 JWT。服务端先从 GitHub 拉取 PR 信息，再由可信 GitHub 响应生成任务标题、仓库信息和 PR 编号，用户 ID 从 Guard 注入的当前用户取得，不依赖客户端传入身份或仓库元数据。
+
+随后 Review Engine 同步执行一次审核：
+
+1. 创建 `AgentRun(RUNNING)`，写入 `RUN_STARTED` 事件。
+2. 获取 PR Preview，并将 Diff 字符串截取到最多 40,000 字符。
+3. 若存在 `OPENAI_API_KEY`，调用 `{OPENAI_BASE_URL}/chat/completions`，默认模型 `gpt-4o-mini`，要求 JSON Object 响应，温度 0.1，超时 30 秒。提示词将 Diff 视为不可信输入并要求仅报告可操作缺陷。
+4. 若没有模型密钥，扫描 GitHub 返回的文件 patch 中新增行，匹配少数硬编码凭据、`eval()` 和疑似动态 SQL 模式。每条 finding 记录文件、行号、类别、严重级别、建议和固定置信度。
+5. 两种路径输出都经过 Zod schema 检查：严重级别/类别枚举、文案长度、finding 数量（最多 50）、行号和 confidence 范围。
+6. 成功时在 Prisma 事务中创建 Report 与 Findings、更新 Run 和 Task 为 `SUCCEEDED`、写 `RUN_COMPLETED`。模型字段记录模型名，规则模式记录 `local-rules-v1`。
+7. 失败时将 Run、Task 更新为 `FAILED`，保存有限长度错误消息并写 `RUN_FAILED`；Controller 查询任务后将失败状态返回页面展示。
+
+本地规则的 overall score 由 100 分开始按 INFO/LOW/MEDIUM/HIGH/CRITICAL 分别扣 1/3/8/18/30 分，最低为 0。该数值只是简单启发式分数，不代表校准后的质量评分。
+
+当前没有队列、异步 worker、模型重试、SSE、Tool Registry、多步推理或 RAG。Task 创建 HTTP 请求会一直等待审核完成。
+
+### 任务列表和报告读取
+
+- `GET /api/review-tasks?page=1&pageSize=20`：Zod 将分页参数转为正整数，pageSize 上限 100；只查当前用户任务，按创建时间倒序，并附带最新报告简要统计。
+- `GET /api/review-tasks/:id`：通过 `id + userId` 联合查询，避免用户读取他人任务；只返回最新报告和 Findings。
+- Findings 按严重级别、创建时间排序。
+- 报告、Findings 和执行信息属于不同数据表，避免把业务请求、尝试过程和审核输出混成一个字段。
+
+## 4. API 路由清单
+
+| 方法 | 路由                                     | 认证 | 用途                                          |
+| ---- | ---------------------------------------- | ---- | --------------------------------------------- |
+| POST | `/api/auth/register`                     | 否   | 创建账户并返回脱敏用户信息                    |
+| POST | `/api/auth/login`                        | 否   | 校验密码并签发 JWT                            |
+| GET  | `/api/auth/me`                           | 是   | 验证 Token 并获取当前用户                     |
+| POST | `/api/github/pull-requests/preview`      | 是   | 获取 PR 元数据、Diff 和最多 100 个文件 patch  |
+| POST | `/api/github/pull-requests/file-content` | 是   | 读取 PR 变更列表中的受限文本文件              |
+| POST | `/api/review-tasks`                      | 是   | 创建并同步执行一次审核                        |
+| GET  | `/api/review-tasks`                      | 是   | 查询当前用户任务分页列表                      |
+| GET  | `/api/review-tasks/:id`                  | 是   | 查询当前用户任务和最新报告                    |
+| GET  | `/api/health/live`                       | 否   | 进程存活检查，不检查外部服务                  |
+| GET  | `/api/health/ready`                      | 否   | 检查 MySQL、Redis、Qdrant；任一不可用返回 503 |
+
+## 5. 前端交互实现
+
+`App.vue` 管理登录/注册视图、当前用户、任务列表、审核创建、任务详情及 Findings 展示。启动时若本地有 Token，就调用 `/auth/me` 验证；失败则清除 Token 并返回登录页。注册成功后前端继续执行登录，之后拉取任务列表。
+
+创建任务时 POST PR URL，等待 API 返回后刷新列表、打开详情并显示状态。Axios 将 API 错误映射为用户可读消息。生产构建由 Nginx 托管 `dist`，单页路由 fallback 到 `index.html`；`/api/` 请求反向代理到 API 容器。
+
+## 6. 数据模型关系
+
+Prisma Schema 定义用户/审核状态枚举及六类核心实体：
+
+```text
+User 1 ── N ReviewTask 1 ── N AgentRun 1 ── N AgentEvent
+                         │         └── 1 ReviewReport 1 ── N ReviewFinding
+                         └────────────────── N ReviewReport
+```
+
+- **User**：邮箱唯一，保存密码哈希、昵称、角色及时间戳。
+- **ReviewTask**：用户提交的 PR 审核业务记录、当前状态、失败原因与当前 Run。
+- **AgentRun**：一次审核执行尝试；包含 attempt、状态、预算/用量、checkpoint 和错误信息等扩展字段。当前代码使用的主要是状态、开始/结束时间和错误消息。
+- **AgentEvent**：某次 Run 的事件序列，`(runId, sequence)` 唯一。当前实际只写运行开始、完成、失败事件。
+- **ReviewReport**：一次 Run 的摘要、总分、finding 数和模型名称；runId 唯一。
+- **ReviewFinding**：报告中的严重级别、类别、说明、文件位置、建议、置信度和证据字段。
+
+外键及索引支持用户任务列表、状态/时间筛选、Run 状态和报告 Finding 查询；相关运行/报告/finding 子记录配置级联删除。用户外键使用 Restrict，避免删除仍有关联任务的用户。
+
+## 7. 健康检查与 Docker Compose
+
+Compose 使用单一 bridge 网络和命名卷保存 MySQL、Redis、Qdrant 数据。MySQL 健康后，Redis 和 Qdrant 也健康，API 才启动；API 镜像启动命令先执行 `prisma migrate deploy` 再运行编译产物。Web 的启动依赖 API healthcheck 成功，宿主机默认通过 `http://localhost:8080` 访问 Nginx。
+
+需注意：API readiness 主动检查 MySQL、Redis、Qdrant，但审核代码只依赖 MySQL；Redis、Qdrant 当前不是业务运行时依赖，却会成为 API 部署门槛。Compose 下 GitHub/模型密钥读仓库根目录 `.env`；本机 API 配置从 API 目录和仓库根目录加载 `.env`。
+
+## 8. 安全边界
+
+- 密码使用 Argon2id 哈希；认证 Token 有效期一小时，敏感字段不返回给浏览器。
+- Controller/Service 依据 Guard 注入的用户 ID 隔离任务数据。
+- GitHub PR URL 使用固定 API 主机，文件路径限制在 PR 自身变更列表内。
+- 模型提示词将 Diff 标为不可信内容；模型没有代码执行或仓库写入工具。
+- Web 把 JWT 放在 localStorage，存在 XSS 下 Token 暴露风险；服务端使用一个共享 GitHub Token，不是用户独立 OAuth 授权。
+- 模型响应经结构校验，但输出真实性、finding 的文件路径/行号与 Diff 一致性仍需验证和人工复核。
+
+## 9. 端到端流程
+
+```mermaid
+sequenceDiagram
+    participant U as 用户浏览器
+    participant W as Vue / Nginx
+    participant A as NestJS API
+    participant G as GitHub API
+    participant M as 模型 API（可选）
+    participant DB as MySQL
+
+    U->>W: 输入 PR URL 并提交
+    W->>A: POST /api/review-tasks + Bearer JWT
+    A->>A: Guard 验证 JWT 并装载当前用户
+    A->>G: 验证 URL 后读取 PR 元数据
+    G-->>A: PR 信息
+    A->>DB: 创建 ReviewTask
+    A->>DB: 创建 RUNNING AgentRun 和 RUN_STARTED
+    A->>G: 获取 Diff 与 changed files
+    alt 配置模型密钥
+        A->>M: 单次 JSON Chat Completion
+        M-->>A: JSON 审核结果
+    else 无模型密钥
+        A->>A: 对新增 Diff 行执行有限本地规则
+    end
+    A->>A: Zod 校验审核结果
+    A->>DB: 事务保存 Report/Findings 并更新状态
+    A-->>W: 返回任务与最新报告
+    W->>A: GET /api/review-tasks/:id
+    A->>DB: 按 taskId + userId 查询
+    A-->>W: 返回最新报告与问题列表
+    W-->>U: 展示状态、摘要、分数和 findings
+```
+
+## 10. 当前已验证状态
+
+截至 2026-12-02，本机 `pnpm build`、`pnpm lint`、`pnpm test` 通过；Web 当前无测试文件，API 仅有 GitHub URL parser 的 7 个测试。Docker Compose 配置语法可解析，但当前 API 容器因镜像中的 Prisma 包清单损坏而重启，Web 因依赖 API healthcheck 而没有启动。无缓存构建还受 Debian/npm/Prisma 下载网络不稳定影响，因此 Docker 一键启动仍未完成端到端验证。详细判断和面试回答见 [Problem.md](Problem.md)。

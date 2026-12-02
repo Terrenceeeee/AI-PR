@@ -15,6 +15,47 @@ PR Sentinel 是一个面向实习生面试展示的 GitHub Pull Request 审核 M
 
 ## 本地启动（Windows PowerShell）
 
+### Docker 一键启动（推荐交付方式）
+
+只需安装 Docker Desktop，在仓库根目录执行（无需本机安装 Node.js/pnpm）：
+
+```powershell
+docker compose up --build
+```
+
+等待 MySQL 健康检查、API 自动迁移及启动完成后，访问 <http://localhost:8080>。
+Nginx 托管前端，并把 `/api` 转发到容器内 API；API 不占用宿主机 3000 端口。
+首次构建需要访问 Docker Hub、npm 和 Debian 软件源。后台运行可用 `docker compose up --build -d`。
+
+可选配置放在**根目录 `.env`**（Compose 不读取 `apps/api/.env`）：
+
+```dotenv
+WEB_PORT=8080
+JWT_SECRET=请替换为随机长字符串
+GITHUB_TOKEN=
+OPENAI_API_KEY=
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o-mini
+```
+
+不提供 `.env` 也能使用本地演示默认配置启动；未设置 JWT_SECRET 时 API 每次启动生成新密钥，重启后需要重新登录。
+默认数据库密码仅供本地演示，公开部署前应自行修改。已有数据库卷的密码不会随 `.env` 自动更新。
+如果数据库密码包含 URL 特殊字符，需要将 Compose 中 DATABASE_URL 的密码部分进行 URL 编码。
+MySQL/Redis/Qdrant 仍保留原开发端口映射；端口冲突可在根 `.env` 设置 MYSQL_PORT、REDIS_PORT 等。
+
+查看状态与日志：
+
+```powershell
+docker compose ps
+docker compose logs -f api
+docker compose down
+```
+
+`down` 保留数据库卷；不要使用 `down -v`，除非明确要删除所有本地业务数据。
+若拉镜像报代理拒绝连接，先确认 Docker Desktop 配置的代理正在运行；本项目不会自动修改宿主机代理。
+
+### 本机开发模式
+
 从仓库根目录 `D:\qianduan\AI-PR` 执行：
 
 ```powershell

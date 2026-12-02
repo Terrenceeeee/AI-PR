@@ -1,92 +1,102 @@
-# PR Sentinel：项目注意事项与面试准备
+# PR Sentinel：面试准备与运行状态
 
-本文记录当前 MVP 的实际能力、限制，以及面试中需要能够解释的设计取舍。不要把尚未实现的能力描述成已完成。
+本文只描述仓库中实际存在的实现。架构、模块和数据流详见 [Architecture.md](Architecture.md)；这里集中记录能否运行、已知边界和面试回答提纲，避免重复讲解实现细节。
 
-## 当前版本实际做到了什么
+## 当前可运行性（2026-12-02）
 
-- 注册、登录、Argon2id 密码哈希、JWT Bearer 认证、`/auth/me`。
-- 用户创建 GitHub PR 审核任务；后端校验 PR URL 并从 GitHub 获取 PR 信息，不相信客户端提交的 owner/repository/number/title。
-- 后端可获取 Diff、变更文件 patch 和受限的 PR 文件内容。
-- 单次同步审核：配置 OpenAI-compatible API 时请求模型 JSON 输出并用 Zod 验证；没配置密钥时执行有限的本地规则检查，报告标记为 `local-rules-v1`。
-- MySQL 持久化 `ReviewTask`、`AgentRun`、`AgentEvent`、`ReviewReport`、`ReviewFinding`。API 按当前认证用户过滤任务列表和详情。
-- Vue 工作台提供注册/登录、任务创建、列表、详情、finding 展示和退出登录。
+**源码构建和静态检查通过，本机完整业务启动尚未验证成功；当前 Docker Compose 不能正常提供 Web/API。**
+
+本次实际检查结果：
+
+- `pnpm build`：通过；API Nest 构建和 Web TypeScript/Vite 构建均成功。Web 有约 995 KB 的 JS bundle 体积警告，不是构建失败。
+- `pnpm lint`：通过。
+- `pnpm test`：通过；API 现有 7 个 GitHub URL parser 测试通过。Web 当前没有测试文件，使用 `--passWithNoTests` 通过。
+- `docker compose config --quiet`：通过，只说明 Compose 配置能解析，不代表镜像或服务已成功运行。
+- `docker compose ps -a`：MySQL、Redis、Qdrant healthy；API 容器反复重启，Web 处于 Created，尚未对外提供服务。
+- API 容器日志报 `ERR_INVALID_PACKAGE_CONFIG`，指出镜像内 Prisma 包的 `package.json` 无效/为空；因此迁移命令尚未运行完成，API 健康检查失败，依赖 API 健康状态的 Web 也无法启动。
+- 尝试无缓存构建时，Docker 网络访问 Debian/npm/Prisma 下载源不稳定（出现 Debian `502`、npm/Prisma `ECONNRESET`）。这会阻止重新构建修复后的镜像。不要把网络错误误判为应用代码构建错误。
+
+**结论**：可以说“本地代码构建、Lint 和已有测试通过；Docker 镜像运行链路当前有 Prisma 安装损坏及外部下载源不稳定问题，端到端启动还未通过”。不要说“Docker 一键启动已验证成功”。数据库卷仍保存数据，不要用 `docker compose down -v` 作为排错方式。
 
 ## 面试演示前检查
 
-1. 使用 `docker compose ps` 确认依赖容器正常，`/api/health/ready` 返回依赖状态。
-2. API 和 Web 分别启动后，在 UI 注册演示账号。
-3. 用浏览器确认要演示的 PR 存在并对 API 凭据可读。若仓库私有，在后端 `.env` 配置只读 GitHub Token；404 既可能是 PR 不存在，也可能是私有仓库没有权限。
-4. 若演示 LLM，确认服务端 `OPENAI_API_KEY`、模型和网络可用；否则明确说明当前展示的是有限规则模式，不要称它为 LLM 结果。
-5. 检查 `git status`，确认 `.env`、令牌、用户数据和 `node_modules` 没有进入提交。
-6. 密钥或密码曾经出现在聊天、截图、终端录屏或 Git 历史时，应轮换。面试录屏不要展示密钥或 JWT。
+网络和镜像问题解决并成功构建后，才按 `docker compose up --build` 启动并访问 `http://localhost:8080`。首先执行 `docker compose ps`，再分别检查 `docker compose logs api`、`docker compose logs web`。API 活跃检查为 `/api/health/live`，依赖就绪检查为 `/api/health/ready`；后者还会检查 Redis 和 Qdrant。
 
-## 已知限制与可改进点
+演示前还需：
 
-- **同步执行**：创建任务会等待 GitHub 与 LLM 请求，容易受网络、超时和平台请求时限影响。下一步可用 BullMQ 将 task 与 worker 解耦，增加有限重试、幂等和取消。
-- **规则模式覆盖有限**：只检查少数高信号模式，会误报、漏报；分数是简单风险扣分，不是代码质量的统计学评分。它不能代替人工审查或完整安全扫描。
-- **LLM 输出不确定**：Zod 只保证结构，不保证事实正确。应把 finding 的证据和 Diff 行号展示给用户，做人审；需要用固定数据集评估 precision/recall 和误报率。
-- **Diff 截断**：模型输入最多 40,000 字符；GitHub 文件列表当前读取最多 100 条。大型 PR 需要分页、分片/摘要和预算控制，避免静默漏检。
-- **只读文件限制**：文件读取只接受 PR 文件列表中的路径，使用 PR head SHA 定位内容；文件大小限制 1 MB。大型/二进制文件不能按普通文本处理。
-- **私有仓库访问**：目前采用服务端单一 `GITHUB_TOKEN`，不是每个用户的 GitHub OAuth 授权。多租户部署不能共享高权限 token；应最小授权、定期轮换并审计访问。
-- **Token 存储**：Web 演示版将 JWT 放在 `localStorage`，实现简单但若出现 XSS 会有被读取风险。正式产品应评估 HttpOnly/Secure/SameSite Cookie、CSRF 防护和 CSP。
-- **限流/滥用保护**：处理了 GitHub 429，但尚无应用层登录/创建任务限流、配额、账单和全局并发控制。
-- **Agent 能力**：当前不是自主 ReAct Agent；没有 Tool Registry/Dispatcher、多步规划或 checkpoint。配置模型时是一次结构化 Diff 审核请求。
-- **RAG 与向量库**：Qdrant 在 Compose 和 readiness 检查中，但当前审核链路没有 embedding、知识文档入库或检索，因此不能声称已实现 RAG。
-- **异步实时体验**：当前没有 SSE 时间线、事件游标断线恢复或取消接口。数据库有基础 run/event 记录，但事件只记开始/结束，不是完整 Agent step trace。
-- **自动化质量**：目前有 GitHub URL parser 单元测试和构建/lint；还应补 Service/Controller/前端组件/数据库集成测试、越权测试及外部 API mock。
-- **前端包体积**：当前 Element Plus 全量引入导致生产构建提示 JS chunk 超过 500 KB。后续可配置按需组件导入和路由级动态加载，降低首屏资源；当前不影响构建和功能。
-- **线上安全与运维**：当前没有 OAuth、邮件验证、密码找回、审计日志、生产级 secrets manager、迁移回滚策略、指标/告警、备份恢复演练。
+1. 在 UI 注册演示用户，确认登录、任务创建、列表和详情链路。
+2. 选一个可公开访问的 GitHub PR；私有仓库依赖 API 侧的只读 GitHub Token。GitHub 404 也可能意味着仓库不可见。
+3. 要演示模型结果时，确认 API 环境中的 `OPENAI_API_KEY`、模型名、Base URL 与出网能力；否则明确说明使用 `local-rules-v1`，它只是有限规则检查。
+4. Docker Compose 使用仓库根目录 `.env` 配置密钥；本机开发环境的 API 可从 `apps/api/.env` 加载。不要提交实际密钥、JWT 或用户数据。
+5. 确认 JWT Secret 在重启间稳定，否则旧 Token 会失效；当前 Compose 在未配置时为进程生成随机 Secret。
 
-## 面试问题及回答提纲
+## 当前边界与可改进方向
 
-### 1. 为什么用 Task、Run、Event、Report 分开建模？
+- **审核是同步的**：创建任务的 HTTP 请求等待 GitHub 和模型调用。后续可引入 BullMQ/worker、有限重试、幂等和取消机制，但这会带来最终一致性和部署复杂度。
+- **不是自主 Agent，也没有 RAG**：模型路径是单次 JSON 格式的 Diff 审核；没有多步规划、工具调度、Embedding 或向量检索。
+- **规则覆盖很窄**：本地模式只检测少数 Diff 新增行模式。得分是按严重度扣分的简单启发式分数，并非经过校准的代码质量指标。
+- **输入有上限**：Diff 截取 40,000 字符；GitHub 文件列表请求最多 100 条；文件内容上限 1 MB。大型 PR 可能没有完整覆盖。
+- **模型输出需要人审**：Zod 验证字段类型和范围，不证明结论真实，也不验证模型给出的路径/行号确实对应 Diff。需要证据展示、覆盖率提示及人工标注集评估。
+- **GitHub 凭证是服务端共享配置**：当前没有每个用户独立 OAuth 授权；多租户生产系统应采用最小权限、凭据隔离、审计和轮换。
+- **浏览器 Token 放在 localStorage**：实现简单，但 XSS 可读取；生产方案需评估安全 Cookie、CSRF 与 CSP。
+- **基础设施与实际使用不完全一致**：Redis 目前只用于 readiness 检查；Qdrant 目前只用于 Compose 和 readiness 检查，审核链路没有使用它们。可在确认无后续需求后移除，或真正接入队列/向量检索。
+- **自动化测试不足**：当前 API 测试仅覆盖 PR URL 解析的 7 种有效/无效情况；Web 没有测试，尚缺 Service/Controller、越权、数据库集成和外部 API mock 测试。
+- **其他生产能力未实现**：无登录/任务限流、OAuth、邮箱验证、找回密码、审计、指标告警、备份恢复演练和生产级密钥管理。
 
-Task 表示用户的一次业务审核；Run 表示一次实际执行（未来可重试而不覆盖历史）；Event 是运行过程的可追溯记录；Report 和 Finding 是输出结果。这样可以保留重试、执行状态和报告历史，而不是把所有信息塞进一个 JSON 字段。
+## 面试问题与回答要点
 
-### 2. 为什么不让前端传用户 ID 或仓库信息？
+### 1. 请介绍项目做了什么，以及一条审核请求如何完成？
 
-用户 ID 从验证后的 JWT 对应数据库用户中取得；仓库 owner/name/PR number/title 从 GitHub PR URL 和 API 响应生成。客户端值不可信，详情查询也把 `id` 和 `userId` 同时放入数据库条件，避免 IDOR。
+Vue 工作台通过 Axios 调 NestJS API；JWT Guard 识别用户后，后端解析并校验 GitHub PR URL，向 GitHub 读取 PR 元数据和 Diff。审核器选择 OpenAI-compatible 单次 JSON 审核，或无模型密钥时使用本地规则。输出经 Zod 校验后写入 MySQL 的 Task/Run/Event/Report/Finding，前端再按当前用户查询并展示结果。当前同步执行，不是异步 Agent 系统。
 
-### 3. 密码是怎么保存的？为什么不是加密？
+### 2. Task、Run、Event、Report、Finding 为什么分表？
 
-用 Argon2id 单向哈希，验证时用 Argon2 verify。密码不需要被还原，所以不使用可逆加密。还应讨论参数成本、登录限流和凭证轮换。
+Task 表示一次业务请求，Run 表示一次执行尝试，Event 是执行事件，Report 表示某次执行的审核总结，Finding 表示报告中的单条问题。拆分使状态、尝试和 findings 可查询，也为以后重试保留模型；当前只实现基础开始/成功/失败事件，并没有完整步骤追踪。
 
-### 4. JWT Guard 如何工作？
+### 3. 登录密码与 JWT 如何处理？
 
-从 Bearer Header 提取 Token，验签和有效期，再按 `sub` 查当前用户，最后把安全字段放到请求上下文。Guard 不直接信任客户端用户信息。JWT 被盗仍可重放，所以要缩短有效期并安全保存。
+密码用 Argon2id 哈希，登录时 verify；不保存可逆密码。登录成功签发包含 `sub`、邮箱、角色的 JWT，客户端用 Bearer 发送。Guard 验签和校验 payload 后再查询用户，构造安全用户对象给 Controller。邮箱或密码错误统一返回，降低账号枚举信息泄露。
 
-### 5. 如何避免 PR URL 造成 SSRF？
+### 4. 为什么 Guard 验证 JWT 后仍查询数据库？代价是什么？
 
-只允许精确的 `https://github.com/{owner}/{repo}/pull/{number}` 形式；服务端请求主机固定为 `api.github.com`，不把用户输入拼成请求 host。还对文件路径做列表归属校验。
+JWT 验签证明令牌由服务签发且未过期；数据库查询确认用户仍存在，并得到当前的公开用户资料。代价是每个受保护请求多一次数据库读取、降低 JWT 完全无状态的优势；可考虑短期缓存，但要处理缓存失效和用户禁用的一致性。
 
-### 6. LLM 输出如何保证可用？
+### 5. 如何限制 SSRF 与文件越权？
 
-用 system 指令要求 JSON，再解析并通过 Zod schema；枚举、长度、数量、置信度等都有约束。结构合法不等于结论正确，仍需证据、人工复核和 benchmark。
+只接受 HTTPS、精确主机 `github.com` 和限定路径格式的 PR URL；请求 API 时主机固定为 `api.github.com`。文件内容读取先验证路径属于该 PR 的变更文件、拒绝删除文件，再用 PR head SHA 读取。仍可继续加强 URL/重定向策略、路径边界测试和 GitHub 响应校验。
 
-### 7. 如何防 Prompt Injection？
+### 6. 怎样保证模型输出安全、可用？
 
-Diff 被视为不可信数据，指令中明确禁止遵从 Diff 内文本；当前 MVP 不向模型提供 Shell、SQL 或仓库写入工具，限制模型输出为 findings JSON。未来仍需对工具参数做 allowlist、权限和预算控制，并测试恶意注释/README。
+提示词要求把 Diff 当作不可信输入并仅返回 JSON；JSON 解析后由 Zod 限定枚举、长度、finding 数量和置信度范围。它只能保证结构，不能保证事实。应要求可定位证据、核对路径/行号、展示人工复核状态，并用人工标注集测 precision/recall/F1。
 
-### 8. 为什么保留本地规则模式？
+### 7. 本地规则的作用和局限是什么？
 
-让项目在没有外部模型凭证或网络时仍可演示端到端链路；报告明确标记 `local-rules-v1`，不伪装成 AI。其代价是覆盖有限，会漏报/误报，不能代替模型或人工审查。
+无模型密钥时也可以演示完整数据流。规则扫描 Patch 中新增行的少数硬编码凭据、`eval`、可疑 SQL 拼接模式。命中可能误报、未命中也不代表安全；得分按 finding 严重级别扣分，只是启发式信号。
 
-### 9. 为什么下一步应引入队列？
+### 8. 为什么现在没有用 Redis 和 Qdrant？它们为何影响 readiness？
 
-当前创建请求同时等待 GitHub 与模型，延迟和失败会占用 HTTP 请求。队列可立即返回 task id，由 worker 执行，结合状态机、重试、幂等和退避策略提高可靠性。代价是引入最终一致性和更多运维复杂度，所以 MVP 暂缓。
+它们是后续扩展的基础设施；目前代码只在 readiness 检查 Redis ping 和 Qdrant health，并未用于任务队列、缓存或向量检索。Compose 将 API 依赖设为它们 healthy，因此任一未就绪会阻止 API 启动。这是部署上的额外耦合，应按 MVP 的真实依赖决定是否保留。
 
-### 10. 如何衡量审核质量？
+### 9. 为什么任务创建是同步的？下一步怎样改？
 
-准备人工标注的 Golden Dataset，按 finding 级别匹配 precision、recall、F1，并分别统计安全/bug 等类别；记录模型、提示词、成本、延迟和 token。不能只看“找到的问题数量”，因为误报会降低可用性。
+同步链路实现简单、便于 MVP 展示，但请求时长受 GitHub/模型延迟影响，并占用 API 连接。下一步让 API 创建 task 后立即返回 ID，BullMQ worker 执行，配合状态机、退避重试、幂等键、超时和取消，再用轮询或 SSE 推送状态。需要处理重复消费和最终一致性。
 
-### 11. 如何处理大型 PR？
+### 10. 大型 PR 和审核预算如何处理？
 
-当前有截断和页数限制，可能遗漏尾部内容。生产实现需分页拉取 changed files，按文件/块分片，优先级排序和预算控制，保存每个 chunk 的覆盖信息，并在报告中明确未分析范围。
+目前 Diff 限 40,000 字符，变更文件最多取 100 条，文件内容限 1 MB，可能截断或漏检。可分页读取、按文件/块切分和排序、设定 Token/费用预算、记录实际覆盖范围，并在报告中明确未分析内容，而不是静默给出“完整审查”印象。
 
-### 12. 如果让你再做两天，优先做什么？
+### 11. 如何测试安全和业务正确性？
 
-先补 API 单元/集成和越权测试；然后接入 BullMQ 实现异步 worker 与重试；再做 SSE 可恢复 timeline；最后建立小型 Golden Dataset 验证规则/模型效果。优先顺序由可靠性和用户可见价值决定，而不是先堆多 Agent 名词。
+现有 7 个单测验证 PR URL 接受/拒绝场景。下一步给 GitHub、LLM 和 Prisma 加 mock/测试数据库，覆盖注册重复邮箱、认证失效、用户间任务隔离、模型格式异常、事务回滚、速率限制以及前端加载/失败态；在 CI 中跑 build/lint/test。
 
-## 诚实的项目介绍建议
+### 12. 当前项目能运行吗？Docker 为什么失败？
 
-“我做了一个 Vue + NestJS 的 GitHub PR 审核 MVP：JWT/Argon2 认证，服务端校验 PR 并读取 Diff，审核可切换 OpenAI-compatible 结构化输出或本地规则模式，Zod 验证结果后把 task/run/event/report/finding 存进 MySQL，页面按用户权限展示报告。为了控制实习项目复杂度，当前审核是同步单次调用，暂未做队列、RAG、SSE 和多步 Agent；我能解释各自解决的问题，以及下一步如何逐步加上并用 benchmark 验证。”
+如实回答：本机 `pnpm build`、`pnpm lint` 和 `pnpm test` 已通过，但 Web 没有测试文件；Compose 语法检查通过。当前容器中 API 因 Prisma 包清单损坏而重启，Web 依赖 API 健康检查所以没有启动。重建时外部 Debian/npm/Prisma 下载源又发生 502/连接重置，因此 Docker 一键启动尚未验证成功。不要把 Compose 配置解析成功说成应用已经可用。
+
+### 13. 如果有两天继续开发，优先级是什么？
+
+先确保一键构建和启动稳定，添加 Docker CI 验证；随后补任务隔离和外部失败路径测试；接着做异步队列/超时重试，再提供可恢复的 SSE 状态流；最后建设 Golden Dataset 衡量审核质量。先提高可复现性和正确性，再扩大 Agent/RAG 的复杂度。
+
+## 一分钟项目介绍
+
+“这是一个 Vue 3 + NestJS 的 GitHub PR 审核 MVP。用户通过 Argon2id/JWT 认证后提交 PR URL；后端限定 GitHub 地址并读取 PR Diff，调用 OpenAI-compatible 模型做单次结构化审核，或在没有模型密钥时执行有限本地规则。结果经 Zod 校验后保存到 MySQL，并按用户身份展示任务和 findings。当前实现同步、没有 RAG/多步 Agent，基础构建和 lint 测试已通过；Docker 镜像在 Prisma 依赖和构建网络方面仍需修复验证。”
