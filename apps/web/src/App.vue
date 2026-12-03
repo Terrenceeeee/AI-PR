@@ -1,127 +1,65 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted } from 'vue';
+import { storeToRefs } from 'pinia';
 import { ElMessage } from 'element-plus';
-import { api, getApiError, TOKEN_KEY } from './lib/api';
+import { getApiError } from './lib/api';
+import { useWorkspaceStore } from './stores/workspace.store';
 
-interface ReviewFinding {
-  id: string;
-  severity: string;
-  category: string;
-  title: string;
-  description: string;
-  filePath: string;
-  startLine: number | null;
-  codeSnippet: string | null;
-  suggestion: string | null;
-  confidence: string | number;
-}
-interface ReviewReport {
-  id: string;
-  summary: string;
-  overallScore: number;
-  findingCount: number;
-  model: string | null;
-  createdAt: string;
-  findings: ReviewFinding[];
-}
-interface ReviewTask {
-  id: string;
-  prUrl: string;
-  repositoryOwner: string;
-  repositoryName: string;
-  pullRequestNumber: number;
-  title: string | null;
-  status: string;
-  failureReason: string | null;
-  createdAt: string;
-  reports?: ReviewReport[];
-}
-interface SessionUser {
-  id: string;
-  email: string;
-  displayName: string;
-}
-
-const user = ref<SessionUser | null>(null);
-const isRegister = ref(false);
-const authLoading = ref(false);
-const taskLoading = ref(false);
-const listLoading = ref(false);
-const detailLoading = ref(false);
-const tasks = ref<ReviewTask[]>([]);
-const selectedTask = ref<ReviewTask | null>(null);
-const authForm = ref({ email: '', password: '', displayName: '' });
-const prUrl = ref('');
+const workspace = useWorkspaceStore();
+const {
+  user,
+  isRegister,
+  authLoading,
+  taskLoading,
+  listLoading,
+  detailLoading,
+  tasks,
+  selectedTask,
+  authForm,
+  prUrl,
+} = storeToRefs(workspace);
 
 function showError(error: unknown) {
   ElMessage.error(getApiError(error));
 }
 
 async function loadTasks() {
-  listLoading.value = true;
   try {
-    const { data } = await api.get<{ items: ReviewTask[]; total: number }>('/review-tasks');
-    tasks.value = data.items;
+    await workspace.loadTasks();
   } catch (error) {
     showError(error);
-  } finally {
-    listLoading.value = false;
   }
 }
 
 async function authenticate() {
-  authLoading.value = true;
   try {
-    if (isRegister.value) await api.post('/auth/register', authForm.value);
-    const { data } = await api.post<{ accessToken: string; user: SessionUser }>('/auth/login', {
-      email: authForm.value.email,
-      password: authForm.value.password,
-    });
-    localStorage.setItem(TOKEN_KEY, data.accessToken);
-    user.value = data.user;
-    authForm.value.password = '';
-    await loadTasks();
+    await workspace.authenticate();
   } catch (error) {
     showError(error);
-  } finally {
-    authLoading.value = false;
   }
 }
 
 async function createReview() {
-  if (!prUrl.value.trim()) return;
-  taskLoading.value = true;
-  selectedTask.value = null;
   try {
-    const { data } = await api.post<ReviewTask>('/review-tasks', { prUrl: prUrl.value.trim() });
-    prUrl.value = '';
-    await loadTasks();
-    await openTask(data.id);
-    ElMessage.success(data.status === 'SUCCEEDED' ? '审核完成' : '任务已创建，请查看状态');
+    const data = await workspace.createReview();
+    if (data) {
+      ElMessage.success(data.status === 'SUCCEEDED' ? '审核完成' : '任务已创建，请查看状态');
+    }
   } catch (error) {
     showError(error);
-  } finally {
-    taskLoading.value = false;
   }
 }
 
 async function openTask(id: string) {
-  detailLoading.value = true;
   try {
-    const { data } = await api.get<ReviewTask>(`/review-tasks/${id}`);
-    selectedTask.value = data;
+    await workspace.openTask(id);
   } catch (error) {
     showError(error);
-  } finally {
-    detailLoading.value = false;
   }
 }
 
 function logout() {
-  localStorage.removeItem(TOKEN_KEY);
-  user.value = null;
-  tasks.value = [];
-  selectedTask.value = null;
+  workspace.logout();
 }
 
 function statusType(status: string): 'success' | 'danger' | 'warning' | 'info' {
@@ -144,15 +82,8 @@ function formatDate(value: string) {
   );
 }
 
-onMounted(async () => {
-  if (!localStorage.getItem(TOKEN_KEY)) return;
-  try {
-    const { data } = await api.get<SessionUser>('/auth/me');
-    user.value = data;
-    await loadTasks();
-  } catch {
-    logout();
-  }
+onMounted(() => {
+  void workspace.restoreSession();
 });
 </script>
 
@@ -161,13 +92,14 @@ onMounted(async () => {
     <section class="auth-story">
       <div class="brand-mark">PR</div>
       <p class="eyebrow">ENGINEERING REVIEW WORKSPACE</p>
-      <h1>Ship safer code,<br>one pull request at a time.</h1>
+      <h1>Ship safer code,<br />one pull request at a time.</h1>
       <p class="story-copy">
         PR Sentinel reads GitHub changes, checks common risk patterns, and turns findings into a
         review report you can inspect.
       </p>
       <div class="story-points">
-        <span><i>01</i> GitHub PR context</span><span><i>02</i> Structured findings</span><span><i>03</i> Traceable review runs</span>
+        <span><i>01</i> GitHub PR context</span><span><i>02</i> Structured findings</span
+        ><span><i>03</i> Traceable review runs</span>
       </div>
     </section>
     <section class="auth-card">
@@ -226,7 +158,8 @@ onMounted(async () => {
         <div class="user-profile">
           <div class="avatar">{{ user.displayName.slice(0, 1).toUpperCase() }}</div>
           <div class="user-copy">
-            <strong>{{ user.displayName }}</strong><small>{{ user.email }}</small>
+            <strong>{{ user.displayName }}</strong
+            ><small>{{ user.email }}</small>
           </div>
           <el-button text @click="logout">Log out</el-button>
         </div>
@@ -236,7 +169,8 @@ onMounted(async () => {
     <section class="main-area">
       <header class="topbar">
         <div>
-          <span class="breadcrumb-muted">Workspace</span><span class="breadcrumb-sep">/</span> Reviews
+          <span class="breadcrumb-muted">Workspace</span
+          ><span class="breadcrumb-sep">/</span> Reviews
         </div>
         <div class="topbar-right"><span class="online-dot" /> API connected</div>
       </header>
@@ -248,7 +182,8 @@ onMounted(async () => {
             <p class="muted">Track your reviews and surface issues before they reach production.</p>
           </div>
           <div class="heading-count">
-            <strong>{{ tasks.length }}</strong><span>reviews</span>
+            <strong>{{ tasks.length }}</strong
+            ><span>reviews</span>
           </div>
         </section>
 
@@ -307,7 +242,7 @@ onMounted(async () => {
                     <div class="pr-title">
                       {{
                         task.title ||
-                          `${task.repositoryOwner}/${task.repositoryName} #${task.pullRequestNumber}`
+                        `${task.repositoryOwner}/${task.repositoryName} #${task.pullRequestNumber}`
                       }}
                     </div>
                     <div class="repo-name">
@@ -318,9 +253,7 @@ onMounted(async () => {
                   </td>
                   <td>
                     <el-tag :type="statusType(task.status)" effect="light" round>
-                      {{
-                        task.status
-                      }}
+                      {{ task.status }}
                     </el-tag>
                   </td>
                   <td>
@@ -346,15 +279,15 @@ onMounted(async () => {
               <h2>
                 {{
                   selectedTask.title ||
-                    `${selectedTask.repositoryOwner}/${selectedTask.repositoryName} #${selectedTask.pullRequestNumber}`
+                  `${selectedTask.repositoryOwner}/${selectedTask.repositoryName} #${selectedTask.pullRequestNumber}`
                 }}
               </h2>
-              <a :href="selectedTask.prUrl" target="_blank" rel="noreferrer">{{ selectedTask.prUrl }} ↗</a>
+              <a :href="selectedTask.prUrl" target="_blank" rel="noreferrer"
+                >{{ selectedTask.prUrl }} ↗</a
+              >
             </div>
             <el-tag :type="statusType(selectedTask.status)" effect="light" round>
-              {{
-                selectedTask.status
-              }}
+              {{ selectedTask.status }}
             </el-tag>
           </div>
           <el-alert
@@ -367,11 +300,13 @@ onMounted(async () => {
           <template v-for="report in selectedTask.reports" :key="report.id">
             <div class="report-summary">
               <div class="score-block">
-                <strong>{{ report.overallScore }}</strong><span>QUALITY SCORE</span>
+                <strong>{{ report.overallScore }}</strong
+                ><span>QUALITY SCORE</span>
               </div>
               <div class="summary-copy">
                 <div class="summary-meta">
-                  <span>{{ report.findingCount }} findings</span><span class="meta-dot">·</span><span>Engine: {{ report.model || 'unknown' }}</span>
+                  <span>{{ report.findingCount }} findings</span><span class="meta-dot">·</span
+                  ><span>Engine: {{ report.model || 'unknown' }}</span>
                 </div>
                 <p>{{ report.summary }}</p>
               </div>
@@ -383,11 +318,12 @@ onMounted(async () => {
               <article v-for="finding in report.findings" :key="finding.id" class="finding-item">
                 <div class="finding-head">
                   <el-tag :type="severityType(finding.severity)" effect="light" size="small">
-                    {{
-                      finding.severity
-                    }}
-                  </el-tag><span class="category-label">{{ finding.category }}</span><span class="finding-location">{{ finding.filePath
-                  }}<template v-if="finding.startLine"> : {{ finding.startLine }}</template></span>
+                    {{ finding.severity }} </el-tag
+                  ><span class="category-label">{{ finding.category }}</span
+                  ><span class="finding-location"
+                    >{{ finding.filePath
+                    }}<template v-if="finding.startLine"> : {{ finding.startLine }}</template></span
+                  >
                 </div>
                 <h3>{{ finding.title }}</h3>
                 <p>{{ finding.description }}</p>
