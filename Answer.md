@@ -1,0 +1,267 @@
+# 整体架构
+
+Vue
+Axios
+Nginx/api/反向代理
+NestJS Controller
+Service
+Github api/Review Engine
+Prisma
+MySQL
+
+源码入口：
+
+- 后端目录中的`src/main.ts`:创建Nest应用，全局`/api`前缀，CORS的设置
+- 后端目录中的`src/app.module.ts`:注册所有的模块
+- 前端目录里的`src/App.vue`：主页面/状态管理(已修改，新建了二级文件夹stores/workspace.store.ts，来分离出了状态管理，此时的App.vue只负责页面展示和交互入口)
+- 前端目录中的`api.ts`：Axios,JWT和错误处理
+- 前端目录中的`nginx.conf`文件：静态界面&API反向代理
+- 根目录下的`compose.yaml`：容器和依赖摸排
+- 后端目录下的`prisma/schema.prisma`:给数据库提供了数据模型约束
+
+前后端分离使得职责分工清楚，Vue前端负责交互，NestJS负责认证，权限，外部API和持久化。Nginx在Docker部署中同时托管了前端和代理`/api`,使用monorepo的原因是pnpm workspace可以共享仓库级和锁文件，也能分别构建前后端；审核结果具备结构化关系和事务需求，故选择了MySQL,实体之间使用外键更为适合
+
+# 注册功能的具体实现
+
+**在后端目录中的src/auth以及src/users中实现**
+**对用户发出的请求进行约束的功能在后端目录中的src/auth/dto中实现**
+规定：
+
+- 邮箱必须合法
+- trim 去除首尾空格
+- transform 转成小写
+- 密码 8～128 位
+- 昵称 2～100 位
+- strict 模式拒绝额外字段
+  在注册校验处规定：
+
+```js
+export const registerSchema = z
+  .object({
+    email: z
+      .string()
+      .trim()
+      .email()
+      .max(255)
+      .transform((email) => email.toLowerCase()),
+    password: z.string.min(8).max(128),
+    displayName: z.string().trim().min(2).max(100),
+  })
+  .strict();
+```
+
+请求进入Controller后，由`ZodValidationPipe`调用`safeParse()`(Zod内置函数),校验失败抛出400，成功才进入Service
+
+```ts
+export class ZodValidationPipe<T extends z.ZodType> implements PipeTransform {
+  constructor(private readonly schema: T) {}
+
+  transform(value: unknown): z.infer<T> {
+    const result = this.schema.safeParse(value);
+
+    if (!result.success) {
+      throw new BadRequestException({
+        message: 'Request validation failed',
+        errors: result.error.flatten(),
+      });
+    }
+
+    return result.data;
+  }
+}
+```
+
+密码存哈希形式：采用**argon2id**密码
+
+```ts
+argon2.hash(input.password, {
+  type: argon2.argon2id,
+});
+```
+
+调用这个函数保存哈希
+
+```ts
+async createUser(input: CreateUserInput): Promise<User> {
+    // 先根据邮箱去查，看这个邮箱有没有已经注册的用户
+    try {
+      return await this.prisma.user.create({
+        data: input,
+      });
+    } catch (error: unknown) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('Email is already registered');
+      }
+      throw error;
+    }
+  }
+```
+
+`为什么采用这个，而非采用MD5,SHA-256或者BCrypt?`
+MD5和普通的SHA系列太快，容易通过彩虹表或GPU暴力破解，Argon2id是**内存困难型的哈希，可以抵挡侧信道和GPU暴力破解**
+为了防止重复邮箱注册，就需要把数据库中的email的键值设置为**Unique**
+`为什么密码要存哈希而不是加密？`
+登陆只需要验证密码，而非需要还原密码，且哈希不可逆，可逆可能代表着密钥泄露时所有的密码可能被还原，不可逆更为合适
+`为什么邮箱统一转小写？`
+防止大小写差异导致多个逻辑上相同的账号。
+
+# 登录/JWT
+
+登录功能通过后端目录下的auth/中的`三个功能文件实现：**controller/service/module模块实现**`，JWT则是通过同目录下的`guard/jwt-auth.guard.ts`实现的，它的作用就是进行JWT检验，进行登录鉴权：`用户登录成功后，服务端生成一个JWT返回给前端；前端之后每次请求都带上这个Token(JWT)，服务器校验通过就知道是谁在访问，不需要每次数据库对比账号密码`
+
+规定的登录流程为：
+
+```
+提交账号/邮箱和密码
+  ->Zod校验
+  ->根据邮箱查用户
+  ->Argon2 verify
+  ->验证成功后签发JWT
+  ->返回AccessToken和脱敏用户
+```
+
+`Argon2 verify实现`：
+
+```ts
+const passwordMatches = await argon2.verify(user.passwordHash, input.password);
+```
+
+两个有一个错了就返回`Invalid email or password`,可以避免攻击者暴力枚举，扫除系统中有哪些账号；而且也防止了时序攻击，无法区别时间长短区分本次input内容是“邮箱不存在”还是“密码错了”，`且argon2本身校验也做了防时序设计，再加上这个，两个防护叠加`
+
+`JWT内容`
+JWT payload内保存：
+
+```js
+{
+  sub: user.id;
+  email:user.email,
+  role:user.role
+}
+```
+
+内部不暴露密码/密码哈希/敏感私钥
+
+而且JWT模块需要使用异步注册，故采用了异步API`registerAsync`,在`auth.module.ts`中
+
+```js
+JwtModule.registerAsync({
+  inject: [ConfigService],
+  useFactory: (configService) => {
+    const secret = configService.get < string > 'JWT_SECRET';
+    if (!secret) throw new Error('JWT_SECRET isnot configured');
+    return {
+      secret,
+      signOptions: {
+        expiresIn: '1h',
+      },
+    };
+  },
+});
+```
+
+`JWT在哪里保存？`目前的前端保存到：
+
+```ts
+localStorage.setItem(TOKEN_KEY, data.accessToken);
+```
+
+只要一请求，Axios interceptor就会在每个请求中设置：
+
+```TS
+Authorization:Bearer<token>
+```
+
+而后的链路就是：
+
+```
+1.登录成功->拿到accessToken->localStorage.setItem存下来
+2.Axios请求拦截器每次发请求，从localStorage读出来，发到请求头`Authorization:Bearer xxx(<token>)`
+3.后端收到这个头，JWT守卫校验，判断是否拥有权限进行访问接口
+**localStorage是存放仓库，而Axios是自动搬运工**
+```
+
+**localstoragec持久保存，里面的JS全部都是能读，容易被XSS（盗用凭证）偷Token;而httpOnly中的cookie是不让JS读的，可以防XSS，但面临CSRF（借用状态进行冒充偷偷发请求），需要配套防护**
+
+`Guard文件夹中的检测函数这么工作？`：
+调用**JwtAuthGuard.canActivate()**,
+
+```
+1.从请求Header去除Authorization
+2.要求格式为Bear token
+3.使用JwtService验证
+4.检查`sub`,`email`,`role`这些计入Authorization token内部的东西
+5.再根据sub访问数据库
+6.用户存在时，把脱敏的用户放入request.user
+7.controller放行
+```
+
+**验证JWT后为什么还要再查数据库？**
+**JWT可以证明令牌是服务签发的而且没过期，但无法证明数据库中的用户仍然存在，需要查询数据库，查数据库还可以拒绝被删除或停用的用户，并获取最新资料，代价就是受保护的请求每次都多一次数据库查询**
+
+jwthesession的区别：Session通常把登陆状态保存在服务端，放cookie上，客户端携带session ID;JWT将申明放在客户端，服务端验签即可；JWT优点在于无状态和横向拓展友好，缺点是主动撤销后续较为复杂(可以设置定时过期和主动撤销机制)，session怕CSRF,而JWT怕在localstorage的XSS劫持
+
+# 用户隔离/越权保护
+
+创建任务时，输入的源码
+
+```ts
+async create(userId:string,input:CreateReviewTaskDto)
+```
+
+意为用户ID来自于当前登录的用户，而非是由前端传入
+查询任务时：
+
+```prisma
+where: {
+  id,
+  userId,
+}
+```
+
+列表查询时：
+
+```prisma
+where: {
+  userId,
+}
+```
+
+这就是典型的userId不可信，必须由认证上下文建立
+
+## 仅仅在前端隐藏按钮足够吗？
+
+不够，前端隐藏只能改善体验，所有的权限校验必须在后端执行
+
+## 如何进一步完善？
+
+增加权限矩阵、数据库行级权限、越权集成测试、审计日志、租户隔离和资源级授权。
+
+# zod为什么能同时做校验和DTO？
+
+zod可以存在并使用于每个功能模块的dto（**定义接口入参 / 出参的结构、类型、校验规则**），也可以适用于校验
+因为zod.schema可以：
+
+- 校验对象形状
+- 限制数据长度和枚举
+- transform数据
+- 生成TS Dto类型
+
+```ts
+export type RegisterDto = z.infer<typeof registerSchema>;
+```
+
+不是手写接口和运行时校验分开维护，而是由一份 schema 推导出类型。
+
+模型审核输出也使用 Zod：(**只能保证JSON结构和范围，不保证模型结论是事实正确的**)
+
+```
+severity 枚举
+category 枚举
+summary 长度
+overallScore 0～100
+findings 最多 50 个
+confidence 0～1
+description 和 title 最小/最大长度
+```
+
+**Zod只能保证JSON结构和范围，无法保证模型输出结论是事实正确的**
