@@ -265,3 +265,48 @@ description 和 title 最小/最大长度
 ```
 
 **Zod只能保证JSON结构和范围，无法保证模型输出结论是事实正确的**
+
+# Github PR URL校验和SSRF防护(服务端请求伪造)
+
+意在验证是否是一个可以被检查的PR链接，具体实现是通过`github文件夹`实现的，要求是:
+
+- 协议是`https:`
+- 服务器主机必须为：`github.com`
+- 无端口、用户名和密码(公开PR)
+- 路径匹配`owner/repository/pull/number`(具体的路由绝对路径)
+- PR编号是安全整数而且大于0
+
+```ts
+const match = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+```
+
+## 为什么能防SSRF(服务端请求伪造)
+
+SSRF本来就是外界攻击主机的手段——服务端请求伪造，用来攻击/扫描内部系统
+而这个精确的URL正则规定则大幅降低了风险
+改进空间：
+
+- 禁止重定向到未知主机
+- 对IP,DNS rebinding增加防护
+- 限制链接和超时
+- 对Github响应内容继续校验
+- 防止私有仓库凭据滥用
+
+## 文件内容读取如何防止越权
+
+app/src/github/github.controller.ts中的调用了一个工具函数
+
+- 内部调用流程：
+- 验证 PR URL
+- 拉取 PR 元数据
+- 拉取最多 100 个 changed files
+- 找到请求的 filename
+- 确保不是 removed
+- 使用 head.sha 请求 contents
+- 限制文件为 base64 文本且不超过 1 MB
+
+## 问题可能问：为什么使用 PR head SHA 而不是分支名？
+
+分支可能继续变化，使用head SHA可以锁定当前的提交版本，保证读取的是这次审核对应的内容
+
+## 审核任务的完整流程
