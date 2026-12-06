@@ -309,4 +309,46 @@ app/src/github/github.controller.ts中的调用了一个工具函数
 
 分支可能继续变化，使用head SHA可以锁定当前的提交版本，保证读取的是这次审核对应的内容
 
-## 审核任务的完整流程
+# 审核任务的完整流程
+
+这一部分由后端的`src/review-tasks`来专门解决，具体文件为：
+`review-tasks.service.ts`,`review-task.controller.ts`,`review-engine.service.ts`其实就是两个不同模块`Engine`和`Task`中的service模块和Controller模块发挥作用
+
+流程：
+
+```
+用户提交了PR URL
+  → 根据 JWT 获取用户 ID
+  → 从 GitHub 获取 PR 信息
+  → 创建 ReviewTask
+  → 创建 RUNNING AgentRun
+  → 写入 RUN_STARTED Event
+  → 获取 Diff 和 changed files
+  → 模型审核或本地规则
+  → Zod 校验
+  → Prisma 事务保存 Report 和 Findings
+  → 更新 Task 和 Run 为 SUCCEEDED
+  → 返回最新任务详情
+```
+
+创建 ReviewTask 时后端仍重新调用 GitHub：
+
+```ts
+const pullRequest = await this.githubService.getPullRequest(input.prUrl);
+```
+
+因此前端不应该提交仓库名、PR 编号或 PR 标题等不可信信息。
+
+审核失败时：
+
+```
+AgentRun 更新为 FAILED
+ReviewTask 更新为 FAILED
+写入 RUN_FAILED
+保存 failureReason
+原始异常继续抛出供日志或上层处理
+```
+
+Prisma 事务保证成功时报告、finding、状态更新和事件记录尽量一致。
+
+# 模型审核如何实现
