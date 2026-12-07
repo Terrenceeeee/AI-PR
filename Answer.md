@@ -459,3 +459,156 @@ messages: [
 - 明确限制Diff长度
 - 严格阶段和校验返回值
 - 使用独立的预算和超时
+
+# 无模型密钥时如何工作？
+
+不在走大模型调用，但是调用的还是`review目录下的service工具里的一个方法**reviewWithRules()**`，
+本地模式只扫描新增行：
+不扫描整个文件，只看PR里面新加的代码(diff里+开头的行)
+
+- 硬编码凭据：代码里直接写死了密钥/密码
+- eval(...):危险函数，容易造成代码注入
+- 疑似动态拼接SQL:SQL拼接漏洞，注入风险
+- 并且限制：只在当前这个补丁块(hunk)的行里判断，不跨块乱扫
+
+**实现逻辑流程**
+
+1. 遍历 diff 里每一个文件变更片段（patch）
+2. 解析 hunk，拿到这段代码对应的原始起始行号
+3. 筛选出新增行：`+` 开头、并且不是 diff 头部标记 `+++`
+4. 用正则表达式去匹配危险代码模式（不是 AI 理解，就是字符串匹配）
+5. 如果命中，生成一条 `finding` 评审问题
+6. 根据问题等级（severity）扣分数，算出 `overallScore`
+
+**保留本地模式的原因**：保证项目在没有API Key,网络受限火演示成本受限的情况下仍然可以跑通完整流程，他不会伪装成模型结果，报告明确记为`local-rules-v1`
+
+- **最大缺点**：规则覆盖有限，会漏报，误报，也不会理解context
+- **和模型模式有什么区别**：规则模式是确定性模式，适合演示和低成本基础检查；模型模式理解上下文更强，但在**成本，延迟，幻觉和供应商兼容性上**存在问题
+
+# 数据库数据模型
+
+采用了Prisma格式的直接输入数据库，prisma数据库最后执行迁移会自动生成一个sql文件
+
+```
+User
+  └─ ReviewTask
+       ├─ AgentRun
+       │    └─ AgentEvent
+       └─ ReviewReport
+            └─ ReviewFinding
+```
+
+- User
+  保存：
+
+```
+UUID 主键
+唯一邮箱
+passwordHash
+displayName
+role
+创建和更新时间
+```
+
+密码哈希是唯一的密码字段，不保存明文密码。
+
+- ReviewTask
+  保存：
+
+```
+用户 ID
+原始 PR URL
+owner、repository、PR number
+状态
+title
+failureReason
+completedAt
+```
+
+- 状态包括：
+
+```
+PENDING
+QUEUED
+RUNNING
+SUCCEEDED
+FAILED
+CANCELLED
+```
+
+- AgentRun
+  保存一次执行：
+
+```
+attempt
+状态
+step
+budget
+token 用量
+cost
+checkpoint
+错误信息
+开始和结束时间
+```
+
+- AgentEvent
+  保存运行事件：
+
+```
+RUN_STARTED
+RUN_COMPLETED
+RUN_FAILED
+未来可能使用的步骤、LLM、工具、checkpoint 事件
+```
+
+当前只实际写开始、成功、失败三个事件，不是完整执行轨迹。
+
+- ReviewReport
+  保存：
+
+```
+总结
+0～100 分
+finding 数量
+模型或规则名
+prompt/completion token
+cost
+```
+
+- ReviewFinding
+  保存：
+
+```
+severity
+category
+title
+description
+filePath
+startLine/endLine
+codeSnippet
+suggestion
+confidence
+```
+
+**拆成这么多表的原因**：
+Task 表示业务意图，Run 表示一次执行尝试，Event 表示过程，Report 表示最终汇总，Finding 表示具体问题。这样可以保留多次重试、单次运行历史和结构化输出,结构清晰,架构明了
+而不用把所有的内容都合成一个JSON字段，否则后续无法按状态，文件，严重级别，用户或时间筛选
+
+# 同步审核的优缺点
+
+在同个HTTP请求中：`拉Github,执行审核，调模型，写数据库，再查询任务详情`
+优点：`实现简单，结果立即可见，状态和异常易于跟踪，适合于部署复杂度低的产品`
+缺点：`HTTP请求可能很长，Github或模型超时会占用API工作进程，浏览器超时可能发生在后端继续执行时，不适合大的Diff，不便取消，重试和幂等性必须额外实现`
+**后续怎么改成异步**：
+
+- API 立即创建 PENDING Task
+- 返回 taskId
+- 发送任务到 BullMQ/Redis
+- Worker 拉取任务并执行
+- Worker 更新 Run 和 Task 状态
+- 前端轮询或通过 SSE 接收状态
+- 增加幂等键、重试次数、退避、超时和死信队列
+- 启动多个 worker 提升吞吐量
+  `会引入最终一致性、重复消费、任务重放和部署复杂度，但更适合生产`
+
+# Redis和Qdrant
