@@ -632,3 +632,80 @@ Redis功能应用调用函数在`health/health.service.ts`中率先声明后调�
 - 如果不用 Redis/Qdrant，就从当前 MVP Compose 移除它们
 - 如果要用，就接入实际的队列、缓存或向量检索功能
 - 不要为了架构图好看而保留未使用组
+
+# Nginx在项目中的作用
+
+根目录的`nignx.conf`,`compose.yaml`,前端目录中的`Dockerfile`
+Docker多阶段构建：
+
+```
+Node镜像构建Vue dist
+  → nginx 镜像托管 dist
+  → 复制 nginx.conf
+  → 暴露 80
+  → Compose 映射宿主机 8080
+```
+
+`Nginx配置`：
+
+```
+location /api/ {
+    proxy_pass http://api:3000;
+}
+```
+
+也就是：
+
+```
+浏览器 localhost:8080/api/auth/login
+  → Web 容器的 Nginx
+  → Compose 网络中的 api:3000
+  → NestJS /api/auth/login
+```
+
+`静态资源处理`：
+
+```
+location / {
+    try_files $uri $uri/ /index.html;
+}
+```
+
+`对于Vue单页应用`：
+
+- `/assets/index.js`如果物理文件存在就返回
+- `/review/123`不一定是物理文件，回退到`index.html`
+- Vue Router再处理前端路由
+
+**正向代理和反向代理的区别**：
+正向代理替用户访问外部网络，反向代理题服务接收和分发用户请求
+**为什么使用同源的`/api`**：
+避免前端写死API地址，也能减少跨域和提高部署灵活性
+**为什么API不映射3000端口**：
+API不需要直接暴露到宿主机，只供Compose网络中的Nginx/web和容器健康检查访问，这样可以减少外部入口
+
+# 大型PR如何处理
+
+当前限制：
+
+- Diff截断到40000字符
+- changed files最多100
+- 单个文件最多读取1MB
+- 不分页
+- 不记录哪些文件未被分析
+- 模型一次性处理大段文本
+
+**如何改进**：
+
+- 根据changed files分批读取
+- 将Diff按文件或行块切片
+- 对每个chunk独立生成finding
+- 去重和合并相同finding
+- 根据优先级选择相关文件
+- 记录每个chunk的覆盖范围
+- 在最终报告中说明未覆盖文件
+- 使用摘要或embedding建立检索，但要保留原始证据
+- 使用模型预算，成本，超时上限
+- 对压缩摘要和完整内容进行一致性校验
+
+# 前端实现
