@@ -612,3 +612,23 @@ Task 表示业务意图，Run 表示一次执行尝试，Event 表示过程，Re
   `会引入最终一致性、重复消费、任务重放和部署复杂度，但更适合生产`
 
 # Redis和Qdrant
+
+Redis功能应用调用函数在`health/health.service.ts`中率先声明后调用
+`health文件夹`就是用来**健康检查模块(健康探针)**，是后端中一个标准的监控组件
+
+- `health.controller.ts`:提供接口(GET/health),对外暴露健康检查入口，给编排工具(Docker/K8s),监控面板调用
+- `health.service.ts`:就是刚才那段代码，实际去逐个探测依赖：MySQL，Redis,Qdrant是否连通，延迟多少
+- `health.module.ts`:Nest的模块工具，把controller,service组装注册
+
+作用就是(**监控/运维**)：服务启动后，外部可以请求这个接口，并且判断当前这个API本身+他所依赖的数据库，缓存，向量数据库是否都正常运作；容器平台用来做**存活探针、就绪探针**：不健康就重启实例，或者不把流量分给这个实例；方便开发 / 运维快速定位：是服务挂了，还是 MySQL、Redis 挂了。
+
+`Compose 中提供 Redis 和 Qdrant，并实现 readiness 检查；审核链路目前仅使用 MySQL。`
+但是为什么仍然影响API启动？
+
+- compose的API依赖配置要求MySQL,Redis,Qdrant healthy,因此基础设施没有就绪时，API不会启动
+
+对于这个 MVP，可能耦合过重。下一步应：
+
+- 如果不用 Redis/Qdrant，就从当前 MVP Compose 移除它们
+- 如果要用，就接入实际的队列、缓存或向量检索功能
+- 不要为了架构图好看而保留未使用组
