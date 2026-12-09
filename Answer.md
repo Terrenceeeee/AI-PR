@@ -780,3 +780,73 @@ liveness和readiness都是K8s内置的两种探针：
 
 **为什么审核只依赖MySQL,Compose,却要求Redis/Qdrant?**
 这是部署耦合问题。当前 MVP 先为后续队列和向量能力保留了基础设施，但没有真正实现它们。
+
+# Docker
+
+**docker分阶段构建有什么用？**
+让构建依赖只存在build阶段，减少运行镜像体积
+
+1. **前端 Vue 那种**
+   - 第一阶段（build）：用 Node 镜像，`pnpm install` + `build`，打出 `dist`
+   - 第二阶段：换轻量 nginx 镜像，只拷贝 `dist` 和 nginx.conf
+   - 结果：最终镜像里没有 node、pnpm、源码、开发依赖，只有静态文件 + nginx。
+2. **Nest 后端服务**
+   - 第一阶段：Node 镜像，装依赖、tsc 编译，产出编译后的 JS
+   - 第二阶段（runtime）：运行阶段镜像，复制编译产物、必要的 prisma 文件等，启动 Nest
+   - 额外：可以在启动时执行 `prisma migrate deploy`（注意这个一般不建议放容器启动命令，容易多实例并发问题）
+
+如何排查Docker容量/启动失败？
+依次检查：
+
+```bash
+docker compose config
+docker compose ps -a
+docker compose logs api
+docker compose logs web
+docker compose logs mysql
+docker compose build api
+```
+
+然后区分：
+
+- 镜像构建失败
+- 容器启动失败
+- 数据库迁移失败
+- 依赖健康检查失败
+- 端口冲突
+- 网络或代理失败
+  **千万不要用 `docker compose down -v` 排错，因为它会删除所有数据库数据**
+
+# 测试现状
+
+目前的测试实况源码都在:
+
+- `github.service.spec.ts`:是Jest测试文件，用来测Github链接解析该服务
+- `Jest配置和Jest依赖`；项目装好了Jest依赖，配好了Jest
+- `Web的Vitest配置和脚本`:已有配置/脚本，无测试实例
+
+后端写了7条针对于GitHub URL的测试实例：
+
+- 判断是否为正确合法的GitHub地址
+- HTTP协议的Github地址
+- 域名根本不是github.com(其他网站链接)
+- 仿冒的，可能引发信息泄露诱导跨域的钓鱼域名
+- 指向issues的链接(不是PR)
+- PR编号为0
+- 其余各种畸形，无效的格式
+
+**下一步应该补上什么**：
+
+- 注册重复邮箱
+- 密码错误登录
+- JWT 缺失、过期和伪造
+- 列表和详情越权
+- GitHub API 404、429、超时
+- 模型返回非法 JSON
+- Zod 校验失败
+- Prisma 事务失败
+- 大 PR 截断
+- 前端登录、创建任务、任务详情和登出
+- MySQL 集成测试
+
+**Mock 外部 API 后才能稳定验证 GitHub 和模型逻辑，不应该真正调用第三方平台。**
