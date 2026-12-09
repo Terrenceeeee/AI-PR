@@ -709,3 +709,74 @@ API不需要直接暴露到宿主机，只供Compose网络中的Nginx/web和容�
 - 对压缩摘要和完整内容进行一致性校验
 
 # 前端实现
+
+就是前端的老几样：`App.vue`,`api.ts`,`main.ts`
+主要状态：
+
+- user
+- isRegister
+- authLoading
+- taskLoading
+- listLoading
+- detailLoading
+- tasks
+- selectedTask
+- authForm
+- prUrl
+  `功能`：
+
+- 登录或注册
+- 保存/读取 JWT
+- 刷新后调用 /auth/me
+- 创建审核
+- 刷新任务列表
+- 查看任务详情
+- 展示报告摘要、finding、建议和代码片段
+- 登出清除本地状态和 Token
+
+**为什么不把前端认证状态作为权限依据**：
+前端的状态只能在控制页面展示，真正的权限由JWT Guard和数据库查询决定，前端数据随时可能被篡改
+**如何处理接口错误**:
+Axios interceptor使用：
+
+- 后端 message(pipe内置的定义函数)
+- 超时提示
+- 网络错误提示
+- 通用失败提示
+
+# 健康检查
+
+就是上面说过的`health/文件夹中的内容`，`service/controller服务`
+两个接口：
+
+- `/api/health/live`:只返回进程存活，不检查依赖
+- `/api/health/ready`:检查MySQL,Qdrant,Redis的健康状态是否还在正常运行
+
+`具体检查`:`MySQL检查`：
+
+```SQL
+SELECT 1 //一句及其轻量的查询语句，它不需要查表、不需要业务数据，MySQL 正常就返回一行 `1`；连不上、挂了、权限异常就报错
+```
+
+`Redis 检查`：
+
+- connect:检验是否haiheredis保持着链接
+- ping：redis的心跳，是一个内置的命令，发送后应该返回pong
+
+`Qdrant检查`：
+
+- GET`/health`
+
+**任一依赖失败，返回**：
+`503 Service Unavailable`
+
+**liveness 和 readiness 有什么区别？**
+liveness和readiness都是K8s内置的两种探针：
+
+- **livenessProbe 存活探针**：检查容器进程还活着没有。如果失败 → K8s 判定这个容器卡死了，**重启容器**。
+  适合场景：死锁、进程卡住、服务挂住不响应。
+- **readinessProbe 就绪探针**：检查容器能不能正常承接业务流量。失败 → 把这个 Pod 从 Service 的后端列表摘掉，**不再转发请求给它，但不重启容器**。
+  适合场景：启动中加载资源、依赖 MySQL/Redis/Qdrant 还没就绪、临时过载。
+
+**为什么审核只依赖MySQL,Compose,却要求Redis/Qdrant?**
+这是部署耦合问题。当前 MVP 先为后续队列和向量能力保留了基础设施，但没有真正实现它们。
