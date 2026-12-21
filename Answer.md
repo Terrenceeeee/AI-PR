@@ -31,7 +31,7 @@ MySQL
 - trim 去除首尾空格
 - transform 转成小写
 - 密码 8～32 位
-- 昵称 2～100 位
+- 昵称 2～32 位
 - strict 模式拒绝额外字段
   在注册校验处规定：
 
@@ -45,7 +45,7 @@ export const registerSchema = z
       .max(255)
       .transform((email) => email.toLowerCase()),
     password: z.string.min(8).max(32),
-    displayName: z.string().trim().min(2).max(100),
+    displayName: z.string().trim().min(2).max(32),
   })
   .strict();
 ```
