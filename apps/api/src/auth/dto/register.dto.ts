@@ -14,12 +14,12 @@ export const registerSchema = z
     password: z
       .string()
       .min(8, 'Password must contain at least 8 characters') // 最短8位
-      .max(128, 'Password must not exceed 128 characters'), // 最长128位
+      .max(32, 'Password must not exceed 32 characters'), // 最长32位
     displayName: z
       .string()
       .trim() // 去掉昵称前后空格
       .min(2, 'Display name must contain at least 2 characters') // 昵称最少2字符
-      .max(100, 'Display name must not exceed 100 characters'), // 昵称最多100字符
+      .max(32, 'Display name must not exceed 100 characters'), // 昵称最多32字符
   })
   .strict(); // strict()：不允许传递schema以外的额外字段，前端多传的字段直接校验失败
 

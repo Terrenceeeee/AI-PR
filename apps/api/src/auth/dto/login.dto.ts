@@ -24,8 +24,8 @@ export const loginSchema = z
       .string()
       // 最短长度1，相当于不允许传空字符串""，提示密码必填
       .min(1, 'Password is required')
-      // 最长限制128字符，和注册接口密码上限保持一致
-      .max(128, 'Password must not exceed 128 characters'),
+      // 最长限制32字符，和注册接口密码上限保持一致
+      .max(32, 'Password must not exceed 128 characters'),
   })
   // .strict() 严格模式：前端如果传递了schema以外的多余字段，直接校验失败抛出异常
   .strict();
