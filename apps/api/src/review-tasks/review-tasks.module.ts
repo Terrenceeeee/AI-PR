@@ -6,10 +6,12 @@ import { UsersModule } from '../users/users.module';
 import { ReviewTasksController } from './review-tasks.controller';
 import { ReviewTasksService } from './review-tasks.service';
 import { ReviewEngineService } from './review-engine.service';
+import { ReviewQueueService } from './review-queue.service';
+import { SubmissionRateLimitService } from './submission-rate-limit.service';
 
 @Module({
   imports: [AuthModule, GithubModule, UsersModule],
   controllers: [ReviewTasksController],
-  providers: [ReviewTasksService, ReviewEngineService, JwtAuthGuard],
+  providers: [ReviewTasksService, ReviewEngineService, ReviewQueueService, SubmissionRateLimitService, JwtAuthGuard],
 })
 export class ReviewTasksModule {}

@@ -40,21 +40,69 @@ export class ReviewEngineService {
     const run = await this.prisma.agentRun.create({
       data: { reviewTaskId: taskId, status: 'RUNNING', startedAt: new Date() },
     });
-    await this.prisma.agentEvent.create({
-      data: { runId: run.id, sequence: 1, type: AgentEventType.RUN_STARTED },
+    await this.prisma.reviewTask.update({
+      where: { id: taskId },
+      data: { status: 'RUNNING', currentRunId: run.id },
     });
+    let sequence = 1;
+    const trace = async (
+      type: AgentEventType,
+      step: number,
+      payload?: Prisma.JsonObject,
+    ) => {
+      await this.prisma.agentEvent.create({
+        data: { runId: run.id, sequence: sequence++, type, step, payload },
+      });
+      await this.prisma.agentRun.update({
+        where: { id: run.id },
+        data: { currentStep: step, checkpoint: payload ? payload : undefined },
+      });
+    };
+
+    await trace(AgentEventType.RUN_STARTED, 0, { taskId, prUrl });
 
     try {
+      await trace(AgentEventType.STEP_STARTED, 1, { name: 'fetch-github-context' });
       const preview = await this.githubService.preview(prUrl);
+      await trace(AgentEventType.STEP_COMPLETED, 1, {
+        name: 'fetch-github-context',
+        fileCount: preview.files.length,
+        diffCharacters: preview.diff.length,
+      });
+
+      await trace(AgentEventType.STEP_STARTED, 2, { name: 'prepare-review-input', diffLimit: 40_000 });
       const inputDiff = preview.diff.slice(0, 40_000);
+      await trace(AgentEventType.STEP_COMPLETED, 2, { name: 'prepare-review-input', usedCharacters: inputDiff.length });
+
       const configuredModel = this.config.get<string>('OPENAI_MODEL') ?? 'gpt-4o-mini';
       const apiKey = this.config.get<string>('OPENAI_API_KEY');
-      const output = apiKey
-        ? await this.reviewWithModel(inputDiff, configuredModel, apiKey)
-        : this.reviewWithRules(preview.files);
-      const model = apiKey ? configuredModel : 'local-rules-v1';
+      let output: ReviewOutput;
+      let model: string;
+      let promptTokens = 0;
+      let completionTokens = 0;
+
+      if (apiKey) {
+        await trace(AgentEventType.STEP_STARTED, 3, { name: 'model-review', model: configuredModel });
+        await trace(AgentEventType.LLM_REQUESTED, 3, { model: configuredModel, diffCharacters: inputDiff.length });
+        const modelResult = await this.reviewWithModel(inputDiff, configuredModel, apiKey);
+        output = modelResult.output;
+        promptTokens = modelResult.promptTokens;
+        completionTokens = modelResult.completionTokens;
+        model = configuredModel;
+        await trace(AgentEventType.LLM_RESPONDED, 3, { model, findingCount: output.findings.length, promptTokens, completionTokens });
+        await trace(AgentEventType.STEP_COMPLETED, 3, { name: 'model-review', findingCount: output.findings.length });
+      } else {
+        await trace(AgentEventType.STEP_STARTED, 3, { name: 'local-rule-review', model: 'local-rules-v1' });
+        output = this.reviewWithRules(preview.files);
+        model = 'local-rules-v1';
+        await trace(AgentEventType.STEP_COMPLETED, 3, { name: 'local-rule-review', findingCount: output.findings.length });
+      }
+
+      await trace(AgentEventType.STEP_STARTED, 4, { name: 'validate-review-output' });
+      await trace(AgentEventType.STEP_COMPLETED, 4, { name: 'validate-review-output', findingCount: output.findings.length });
 
       await this.prisma.$transaction(async (transaction) => {
+        await trace(AgentEventType.STEP_STARTED, 5, { name: 'persist-review' });
         const report = await transaction.reviewReport.create({
           data: {
             reviewTaskId: taskId,
@@ -63,6 +111,8 @@ export class ReviewEngineService {
             overallScore: output.overallScore,
             findingCount: output.findings.length,
             model,
+            promptTokens,
+            completionTokens,
             findings: {
               create: output.findings.map((finding) => ({
                 ...finding,
@@ -73,15 +123,14 @@ export class ReviewEngineService {
         });
         await transaction.agentRun.update({
           where: { id: run.id },
-          data: { status: 'SUCCEEDED', finishedAt: new Date() },
-        });
-        await transaction.agentEvent.create({
-          data: { runId: run.id, sequence: 2, type: AgentEventType.RUN_COMPLETED },
+          data: { status: 'SUCCEEDED', finishedAt: new Date(), tokensUsed: promptTokens + completionTokens },
         });
         await transaction.reviewTask.update({
           where: { id: taskId },
           data: { status: 'SUCCEEDED', completedAt: new Date(), currentRunId: run.id },
         });
+        await trace(AgentEventType.STEP_COMPLETED, 5, { name: 'persist-review', reportId: report.id });
+        await trace(AgentEventType.RUN_COMPLETED, 6, { findingCount: report.findingCount });
         this.logger.log(`Review ${taskId} completed with ${report.findingCount} findings`);
       });
     } catch (error) {
@@ -89,23 +138,14 @@ export class ReviewEngineService {
       await this.prisma.$transaction([
         this.prisma.agentRun.update({
           where: { id: run.id },
-          data: { status: 'FAILED', errorMessage: message.slice(0, 2000), finishedAt: new Date() },
+          data: { status: 'FAILED', errorCode: 'REVIEW_EXECUTION_FAILED', errorMessage: message.slice(0, 2000), finishedAt: new Date(), currentStep: Math.max(sequence - 1, 1) },
         }),
         this.prisma.agentEvent.create({
-          data: {
-            runId: run.id,
-            sequence: 2,
-            type: AgentEventType.RUN_FAILED,
-            payload: { message: message.slice(0, 500) },
-          },
+          data: { runId: run.id, sequence: sequence++, type: AgentEventType.RUN_FAILED, payload: { message: message.slice(0, 500) } },
         }),
         this.prisma.reviewTask.update({
           where: { id: taskId },
-          data: {
-            status: 'FAILED',
-            failureReason: message.slice(0, 2000),
-            completedAt: new Date(),
-          },
+          data: { status: 'FAILED', failureReason: message.slice(0, 2000), completedAt: new Date() },
         }),
       ]);
       throw error;
@@ -116,7 +156,7 @@ export class ReviewEngineService {
     diff: string,
     model: string,
     apiKey: string,
-  ): Promise<ReviewOutput> {
+  ): Promise<{ output: ReviewOutput; promptTokens: number; completionTokens: number }> {
     const baseUrl = (
       this.config.get<string>('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1'
     ).replace(/\/$/, '');
@@ -149,11 +189,16 @@ export class ReviewEngineService {
     }
     const body = (await response.json()) as {
       choices?: Array<{ message?: { content?: string | null } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const content = body.choices?.[0]?.message?.content;
     if (!content) throw new Error('LLM provider returned an empty response');
     const cleaned = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-    return reviewOutputSchema.parse(JSON.parse(cleaned) as unknown);
+    return {
+      output: reviewOutputSchema.parse(JSON.parse(cleaned) as unknown),
+      promptTokens: body.usage?.prompt_tokens ?? 0,
+      completionTokens: body.usage?.completion_tokens ?? 0,
+    };
   }
 
   private reviewWithRules(files: Array<{ filename: string; patch: string | null }>): ReviewOutput {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { storeToRefs } from 'pinia';
 import { ElMessage } from 'element-plus';
 import { getApiError } from './lib/api';
@@ -17,7 +17,17 @@ const {
   selectedTask,
   authForm,
   prUrl,
+  apiStatus,
+  apiLatencyMs,
 } = storeToRefs(workspace);
+
+const succeededCount = computed(() => tasks.value.filter((task) => task.status === 'SUCCEEDED').length);
+const runningCount = computed(() =>
+  tasks.value.filter((task) => task.status === 'RUNNING' || task.status === 'QUEUED').length,
+);
+const findingCount = computed(() =>
+  tasks.value.reduce((total, task) => total + (task.reports?.[0]?.findingCount ?? 0), 0),
+);
 
 function showError(error: unknown) {
   ElMessage.error(getApiError(error));
@@ -82,9 +92,32 @@ function formatDate(value: string) {
   );
 }
 
+const reviewStatus = ref<'APPROVED' | 'REJECTED' | 'NEEDS_CHANGES'>('APPROVED');
+const reviewNote = ref('');
+let taskPollTimer: number | null = null;
+
 onMounted(() => {
   void workspace.restoreSession();
+  taskPollTimer = window.setInterval(() => {
+    if (workspace.user) {
+      void loadTasks();
+      if (workspace.selectedTask) void openTask(workspace.selectedTask.id);
+    }
+  }, 3000);
 });
+
+onUnmounted(() => {
+  if (taskPollTimer !== null) window.clearInterval(taskPollTimer);
+});
+
+async function submitReview(reportId: string) {
+  try {
+    await workspace.reviewReport(reportId, reviewStatus.value, reviewNote.value || undefined);
+    ElMessage.success('人工复核已保存');
+  } catch (error) {
+    showError(error);
+  }
+}
 </script>
 
 <template>
@@ -172,7 +205,14 @@ onMounted(() => {
           <span class="breadcrumb-muted">Workspace</span
           ><span class="breadcrumb-sep">/</span> Reviews
         </div>
-        <div class="topbar-right"><span class="online-dot" /> API connected</div>
+        <div class="topbar-right">
+          <span class="online-dot" :class="apiStatus" />
+          <template v-if="apiStatus === 'connected'">
+            API healthy <span v-if="apiLatencyMs !== null">· {{ apiLatencyMs }} ms</span>
+          </template>
+          <template v-else-if="apiStatus === 'checking'">Checking API</template>
+          <template v-else>API offline</template>
+        </div>
       </header>
       <div class="content-wrap">
         <section class="page-heading">
@@ -182,8 +222,8 @@ onMounted(() => {
             <p class="muted">Track your reviews and surface issues before they reach production.</p>
           </div>
           <div class="heading-count">
-            <strong>{{ tasks.length }}</strong
-            ><span>reviews</span>
+            <strong>{{ tasks.length }}</strong>
+            <span>{{ succeededCount }} completed · {{ runningCount }} running · {{ findingCount }} findings</span>
           </div>
         </section>
 
@@ -309,6 +349,29 @@ onMounted(() => {
                   ><span>Engine: {{ report.model || 'unknown' }}</span>
                 </div>
                 <p>{{ report.summary }}</p>
+              </div>
+            </div>
+            <div class="review-controls">
+              <div>
+                <strong>人工复核</strong>
+                <span>状态：{{ report.reviewStatus }}<template v-if="report.reviewedAt"> · {{ formatDate(report.reviewedAt) }}</template></span>
+              </div>
+              <el-radio-group v-model="reviewStatus" size="small">
+                <el-radio-button value="APPROVED">通过</el-radio-button>
+                <el-radio-button value="NEEDS_CHANGES">需修改</el-radio-button>
+                <el-radio-button value="REJECTED">驳回</el-radio-button>
+              </el-radio-group>
+              <el-input v-model="reviewNote" placeholder="复核说明（可选）" maxlength="5000" />
+              <el-button size="small" type="primary" @click="submitReview(report.id)">保存复核</el-button>
+            </div>
+            <div v-if="selectedTask.runs?.[0]" class="trace-panel">
+              <div class="trace-head">
+                <strong>Agent step trace</strong>
+                <span>步骤 {{ selectedTask.runs[0].currentStep }}/{{ selectedTask.runs[0].maxSteps }} · Tokens {{ selectedTask.runs[0].tokensUsed }}</span>
+              </div>
+              <div v-for="event in selectedTask.runs[0].events" :key="event.sequence" class="trace-event">
+                <span>{{ event.sequence }}</span><code>{{ event.type }}</code>
+                <small v-if="event.step !== null">Step {{ event.step }}</small>
               </div>
             </div>
             <div class="finding-list">

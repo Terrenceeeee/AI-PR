@@ -3,7 +3,9 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { GithubService } from '../github/github.service';
 import { CreateReviewTaskDto } from './dto/create-review-task.dto';
-import { ReviewEngineService } from './review-engine.service';
+import { ReviewReportDto } from './dto/review-report.dto';
+import { ReviewQueueService } from './review-queue.service';
+import { SubmissionRateLimitService } from './submission-rate-limit.service';
 
 const reviewTaskSelect = {
   id: true,
@@ -28,27 +30,27 @@ export class ReviewTasksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly githubService: GithubService,
-    private readonly reviewEngine: ReviewEngineService,
+    private readonly queue: ReviewQueueService,
+    private readonly rateLimit: SubmissionRateLimitService,
   ) {}
 
   async create(userId: string, input: CreateReviewTaskDto): Promise<ReviewTaskResponse> {
+    await this.rateLimit.check(userId);
     const pullRequest = await this.githubService.getPullRequest(input.prUrl);
+    const parsed = this.githubService.parsePullRequestUrl(input.prUrl);
     const task = await this.prisma.reviewTask.create({
       data: {
         userId,
         prUrl: pullRequest.html_url,
-        repositoryOwner: this.githubService.parsePullRequestUrl(input.prUrl).owner,
-        repositoryName: this.githubService.parsePullRequestUrl(input.prUrl).repository,
+        repositoryOwner: parsed.owner,
+        repositoryName: parsed.repository,
         pullRequestNumber: pullRequest.number,
         title: pullRequest.title,
+        status: 'QUEUED',
       },
       select: reviewTaskSelect,
     });
-    try {
-      await this.reviewEngine.run(task.id, task.prUrl);
-    } catch {
-      // Failure state and reason are persisted by the review engine for the task detail view.
-    }
+    await this.queue.enqueue(task.id, task.prUrl);
     return this.findMineById(userId, task.id);
   }
 
@@ -63,7 +65,7 @@ export class ReviewTasksService {
         select: {
           ...reviewTaskSelect,
           reports: {
-            select: { id: true, overallScore: true, findingCount: true, model: true },
+            select: { id: true, overallScore: true, findingCount: true, model: true, reviewStatus: true, reviewNote: true, reviewedAt: true },
             orderBy: { createdAt: 'desc' },
             take: 1,
           },
@@ -80,6 +82,16 @@ export class ReviewTasksService {
       where: { id, userId },
       select: {
         ...reviewTaskSelect,
+        runs: {
+          select: {
+            id: true, attempt: true, status: true, currentStep: true, maxSteps: true, tokensUsed: true,
+            estimatedCost: true, checkpoint: true, errorCode: true, errorMessage: true,
+            startedAt: true, finishedAt: true,
+            events: { select: { sequence: true, type: true, step: true, payload: true, createdAt: true }, orderBy: { sequence: 'asc' } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
         reports: {
           select: {
             id: true,
@@ -87,20 +99,19 @@ export class ReviewTasksService {
             overallScore: true,
             findingCount: true,
             model: true,
+            promptTokens: true,
+            completionTokens: true,
+            estimatedCost: true,
+            reviewStatus: true,
+            reviewNote: true,
+            reviewedBy: true,
+            reviewedAt: true,
             createdAt: true,
             findings: {
               select: {
-                id: true,
-                severity: true,
-                category: true,
-                title: true,
-                description: true,
-                filePath: true,
-                startLine: true,
-                endLine: true,
-                codeSnippet: true,
-                suggestion: true,
-                confidence: true,
+                id: true, severity: true, category: true, title: true, description: true,
+                filePath: true, startLine: true, endLine: true, codeSnippet: true, suggestion: true,
+                confidence: true, evidence: true,
               },
               orderBy: [{ severity: 'desc' }, { createdAt: 'asc' }],
             },
@@ -110,9 +121,23 @@ export class ReviewTasksService {
         },
       },
     });
-    if (!task) {
-      throw new NotFoundException('Review task not found');
-    }
+    if (!task) throw new NotFoundException('Review task not found');
     return task;
+  }
+
+  async reviewReport(userId: string, reportId: string, input: ReviewReportDto) {
+    const report = await this.prisma.reviewReport.findFirst({
+      where: { id: reportId, reviewTask: { userId } },
+    });
+    if (!report) throw new NotFoundException('Review report not found');
+    return this.prisma.reviewReport.update({
+      where: { id: reportId },
+      data: {
+        reviewStatus: input.status,
+        reviewNote: input.note ?? null,
+        reviewedBy: userId,
+        reviewedAt: new Date(),
+      },
+    });
   }
 }

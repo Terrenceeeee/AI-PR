@@ -270,7 +270,7 @@ GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将�
 
 `POST /api/review-tasks` 要求 JWT。服务端先从 GitHub 拉取 PR 信息，再由可信 GitHub 响应生成任务标题、仓库信息和 PR 编号，用户 ID 从 Guard 注入的当前用户取得，不依赖客户端传入身份或仓库元数据。
 
-随后 Review Engine 同步执行一次审核：
+随后任务进入 Redis 队列（Redis 不可用时使用同进程内存回退），Worker 异步执行一次审核：
 
 1. 创建 `AgentRun(RUNNING)`，写入 `RUN_STARTED` 事件。
 2. 获取 PR Preview，并将 Diff 字符串截取到最多 40,000 字符。
@@ -282,7 +282,7 @@ GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将�
 
 本地规则的 overall score 由 100 分开始按 INFO/LOW/MEDIUM/HIGH/CRITICAL 分别扣 1/3/8/18/30 分，最低为 0。该数值只是简单启发式分数，不代表校准后的质量评分。
 
-当前没有队列、异步 worker、模型重试、SSE、Tool Registry、多步推理或 RAG。Task 创建 HTTP 请求会一直等待审核完成。
+当前已实现 Redis/in-process 异步 worker、提交限流、报告人工复核和分步骤 Agent event trace；尚未实现模型重试、分布式幂等、SSE、Tool Registry、多步推理或 RAG。队列具有内存回退和死信记录，但仍不是多实例生产级消息平台。
 
 ### 任务列表和报告读取
 
@@ -300,9 +300,10 @@ GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将�
 | GET  | `/api/auth/me`                           | 是   | 验证 Token 并获取当前用户                     |
 | POST | `/api/github/pull-requests/preview`      | 是   | 获取 PR 元数据、Diff 和最多 100 个文件 patch  |
 | POST | `/api/github/pull-requests/file-content` | 是   | 读取 PR 变更列表中的受限文本文件              |
-| POST | `/api/review-tasks`                      | 是   | 创建并同步执行一次审核                        |
+| POST | `/api/review-tasks`                      | 是   | 创建限流受控的异步审核任务                        |
 | GET  | `/api/review-tasks`                      | 是   | 查询当前用户任务分页列表                      |
 | GET  | `/api/review-tasks/:id`                  | 是   | 查询当前用户任务和最新报告                    |
+| PATCH | `/api/review-tasks/reports/:reportId/review` | 是 | 保存报告人工复核状态和说明 |
 | GET  | `/api/health/live`                       | 否   | 进程存活检查，不检查外部服务                  |
 | GET  | `/api/health/ready`                      | 否   | 检查 MySQL、Redis、Qdrant；任一不可用返回 503 |
 
@@ -382,4 +383,16 @@ sequenceDiagram
 
 ## 10. 当前已验证状态
 
-截至 2026-12-02，本机 `pnpm build`、`pnpm lint`、`pnpm test` 通过；Web 当前无测试文件，API 仅有 GitHub URL parser 的 7 个测试。Docker Compose 配置语法可解析，但当前 API 容器因镜像中的 Prisma 包清单损坏而重启，Web 因依赖 API healthcheck 而没有启动。无缓存构建还受 Debian/npm/Prisma 下载网络不稳定影响，因此 Docker 一键启动仍未完成端到端验证。详细判断和面试回答见 [Problem.md](Problem.md)。
+截至 2026-12-23，本机 `pnpm build` 已通过，前端与后端均可完成构建；`pnpm test` 与现有 GitHub URL parser 测试通过；前端 Lint 已收敛为零警告门禁。Docker Compose 已将核心 API 强依赖收敛为 MySQL，并对 API 镜像构建增加了依赖完整性校验，但因当前环境 Docker Desktop daemon 未运行，尚未现场验证容器迁移、数据库启动和前端代理的端到端结果。详细边界和面试表达见 [Problem.md](Problem.md)。
+
+## 11. 交付成熟度与后续演进
+
+当前项目已经具备可演示的端到端闭环：
+
+- 前端已具备登录、注册、恢复会话、任务列表、创建审核、报告详情、状态标签和 API 健康状态展示。
+- 后端已具备 Zod 入参校验、Argon2id 密码、JWT 鉴权、用户任务隔离、GitHub 数据读取、结构化模型审核和本地规则降级。
+- 数据层已具备 Task、Run、Event、Report、Finding 的关系模型和迁移脚本。
+- Docker Compose 已将核心审核链路调整为只强依赖 MySQL；Redis/Qdrant 不再阻断前后端和审核主流程。
+- 本机构建、类型检查、Lint 与现有测试已形成自动质量门禁。
+
+剩余生产化能力主要包括：分布式幂等与重试、SSE/实时推送、向量检索、OAuth、多租户凭据隔离、可观测性、备份恢复演练和更完整的安全审计。当前异步队列、提交限流、人工复核和 Agent step trace 已具备 MVP 闭环。

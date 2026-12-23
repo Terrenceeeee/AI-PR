@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { createReviewTaskSchema, CreateReviewTaskDto } from './dto/create-review-task.dto';
 import { listReviewTasksSchema, ListReviewTasksDto } from './dto/list-review-tasks.dto';
+import { reviewReportSchema, ReviewReportDto } from './dto/review-report.dto';
 import { ReviewTasksService } from './review-tasks.service';
 
 @Controller('review-tasks')
@@ -31,5 +32,14 @@ export class ReviewTasksController {
   @Get(':id')
   findMineById(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.reviewTasksService.findMineById(user.id, id);
+  }
+
+  @Patch('reports/:reportId/review')
+  reviewReport(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('reportId') reportId: string,
+    @Body(new ZodValidationPipe(reviewReportSchema)) input: ReviewReportDto,
+  ) {
+    return this.reviewTasksService.reviewReport(user.id, reportId, input);
   }
 }

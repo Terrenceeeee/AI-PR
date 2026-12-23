@@ -1,5 +1,18 @@
 # PR Sentinel
 
+> 面向代码评审团队的 GitHub Pull Request 审核工作台：用户认证、PR 元数据读取、模型/规则审查、结构化报告、持久化追踪和用户工作台一体化。
+
+## 当前交付成效
+
+- ✅ Vue 3 + TypeScript 前端已完成登录、任务列表、创建审核、报告详情和实时 API 状态展示。
+- ✅ NestJS + Prisma + MySQL 完成用户、任务、运行、事件、报告和 findings 的持久化。
+- ✅ 支持 OpenAI-compatible 模型审查；未配置模型时自动降级为本地规则审查。
+- ✅ 严格校验 GitHub PR 地址和模型输出；任务详情按 `taskId + userId` 隔离。
+- ✅ 本机质量门禁已覆盖 build、lint 与测试；API 的 GitHub URL 单元测试覆盖有效地址、假域名、Issue 路径和非法 PR 编号。
+- ✅ Docker Compose 提供一键启动入口；API 核心启动只依赖 MySQL，Redis/Qdrant 不再阻断代码审核主链路。
+
+> **当前能力**：审核已通过 Redis/in-process 异步队列执行；提交包含用户级限流；报告支持人工复核；完整运行步骤和 LLM 请求事件可追踪。
+
 PR Sentinel 是一个面向实习生面试展示的 GitHub Pull Request 审核 MVP。用户注册/登录后提交 PR 地址，服务端读取 PR 元数据和 Diff，执行有限规则检查或调用 OpenAI-compatible Chat Completions，最后将任务、运行、事件、报告和问题保存到 MySQL，并在 Vue 页面查看结果。
 
 ## MVP 范围
@@ -114,11 +127,12 @@ OPENAI_MODEL=gpt-4o-mini
 
 审核任务（需要 `Authorization: Bearer <token>`）：
 
-- `POST /api/review-tasks`，Body `{ "prUrl": "https://github.com/owner/repo/pull/123" }`。读取 GitHub PR、创建任务并同步执行一次审核。
+- `POST /api/review-tasks`，Body `{ "prUrl": "https://github.com/owner/repo/pull/123" }`。先做用户提交限流并读取 PR 元数据，再创建 `QUEUED` 任务、异步入队执行。
 - `GET /api/review-tasks?page=1&pageSize=20` — 当前用户的任务列表。
-- `GET /api/review-tasks/:id` — 当前用户的任务详情及最新报告。
+- `GET /api/review-tasks/:id` — 当前用户的任务详情、最新报告和 Agent event trace。
 - `POST /api/github/pull-requests/preview` — 返回 PR 元数据、Diff、最多 100 个变更文件 patch。
 - `POST /api/github/pull-requests/file-content` — 读取该 PR 变更列表内、未删除且不超过 1 MB 的文件。
+- `PATCH /api/review-tasks/reports/:reportId/review` — 人工复核报告，Body `{ "status": "APPROVED|REJECTED|NEEDS_CHANGES", "note": "可选说明" }`。
 
 任务创建是同步接口；网络或 GitHub 查询失败会返回相应错误。审核过程失败时，任务会保存 `FAILED` 状态及原因供详情检查。
 
@@ -140,3 +154,7 @@ Vue 工作台 → JWT 认证 API → 校验 GitHub PR URL → GitHub API 读取 
 ```
 
 更完整的范围说明、已知限制和面试问题见 [Problem.md](Problem.md)。
+
+## 审核请求处理
+
+审核请求会先创建 `QUEUED` 任务并立即返回，由 Redis 队列或同进程内存回退工作器异步执行；页面每 3 秒刷新状态。当前队列未提供多副本任务所有权、分布式重试和死信管理，不应直接等同于生产级消息平台。

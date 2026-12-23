@@ -61,6 +61,13 @@ enum FindingCategory {
   MAINTAINABILITY
 }
 
+enum ReportReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  NEEDS_CHANGES
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Char(36)
   email        String   @unique @db.VarChar(255)
@@ -155,6 +162,10 @@ model ReviewReport {
   promptTokens     Int      @default(0) @map("prompt_tokens")
   completionTokens Int      @default(0) @map("completion_tokens")
   estimatedCost    Decimal  @default(0) @map("estimated_cost") @db.Decimal(12, 6)
+  reviewStatus     ReportReviewStatus @default(PENDING) @map("review_status")
+  reviewNote       String?  @map("review_note") @db.Text
+  reviewedBy       String?  @map("reviewed_by") @db.Char(36)
+  reviewedAt       DateTime? @map("reviewed_at")
   createdAt        DateTime @default(now()) @map("created_at")
 
   reviewTask ReviewTask      @relation(fields: [reviewTaskId], references: [id], onDelete: Cascade)
@@ -162,6 +173,7 @@ model ReviewReport {
   findings   ReviewFinding[]
 
   @@index([reviewTaskId, createdAt])
+  @@index([reviewStatus, reviewedAt])
   @@map("review_reports")
 }
 

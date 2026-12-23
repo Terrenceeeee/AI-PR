@@ -21,6 +21,11 @@ export interface ReviewReport {
   overallScore: number;
   findingCount: number;
   model: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  reviewStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'NEEDS_CHANGES';
+  reviewNote: string | null;
+  reviewedAt: string | null;
   createdAt: string;
   findings: ReviewFinding[];
 }
@@ -36,12 +41,34 @@ export interface ReviewTask {
   failureReason: string | null;
   createdAt: string;
   reports?: ReviewReport[];
+  runs?: AgentRun[];
 }
 
 export interface SessionUser {
   id: string;
   email: string;
   displayName: string;
+}
+
+export interface AgentEvent {
+  sequence: number;
+  type: string;
+  step: number | null;
+  payload: unknown;
+  createdAt: string;
+}
+
+export interface AgentRun {
+  id: string;
+  attempt: number;
+  status: string;
+  currentStep: number;
+  maxSteps: number;
+  tokensUsed: number;
+  errorMessage: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  events: AgentEvent[];
 }
 
 export const useWorkspaceStore = defineStore('workspace', () => {
@@ -55,6 +82,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const selectedTask = ref<ReviewTask | null>(null);
   const authForm = ref({ email: '', password: '', displayName: '' });
   const prUrl = ref('');
+  const apiStatus = ref<'checking' | 'connected' | 'degraded' | 'offline'>('checking');
+  const apiLatencyMs = ref<number | null>(null);
 
   async function loadTasks(): Promise<void> {
     listLoading.value = true;
@@ -114,6 +143,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  async function reviewReport(
+    reportId: string,
+    status: 'APPROVED' | 'REJECTED' | 'NEEDS_CHANGES',
+    note?: string,
+  ): Promise<void> {
+    await api.patch(`/review-tasks/reports/${reportId}/review`, { status, note });
+    if (selectedTask.value) await openTask(selectedTask.value.id);
+  }
+
   function logout(): void {
     localStorage.removeItem(TOKEN_KEY);
     user.value = null;
@@ -122,6 +160,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   async function restoreSession(): Promise<void> {
+    await loadApiStatus();
     if (!localStorage.getItem(TOKEN_KEY)) return;
 
     try {
@@ -130,6 +169,19 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       await loadTasks();
     } catch {
       logout();
+    }
+  }
+
+  async function loadApiStatus(): Promise<void> {
+    apiStatus.value = 'checking';
+    const startedAt = performance.now();
+    try {
+      await api.get('/health/live');
+      apiLatencyMs.value = Math.round(performance.now() - startedAt);
+      apiStatus.value = 'connected';
+    } catch {
+      apiLatencyMs.value = null;
+      apiStatus.value = 'offline';
     }
   }
 
@@ -144,11 +196,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     selectedTask,
     authForm,
     prUrl,
+    apiStatus,
+    apiLatencyMs,
     loadTasks,
     authenticate,
     createReview,
     openTask,
     logout,
     restoreSession,
+    loadApiStatus,
+    reviewReport,
   };
 });

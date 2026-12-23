@@ -2,21 +2,20 @@
 
 本文只描述仓库中实际存在的实现。架构、模块和数据流详见 [Architecture.md](Architecture.md)；这里集中记录能否运行、已知边界和面试回答提纲，避免重复讲解实现细节。
 
-## 当前可运行性（2026-12-02）
+## 当前可运行性（2026-12-23）
 
-**源码构建和静态检查通过，本机完整业务启动尚未验证成功；当前 Docker Compose 不能正常提供 Web/API。**
+**源码已具备可构建状态；Docker Desktop daemon 当前未运行时不能验证容器端到端启动。**
 
-本次实际检查结果：
+最新本机检查结果：
 
-- `pnpm build`：通过；API Nest 构建和 Web TypeScript/Vite 构建均成功。Web 有约 995 KB 的 JS bundle 体积警告，不是构建失败。
-- `pnpm lint`：通过。
-- `pnpm test`：通过；API 现有 7 个 GitHub URL parser 测试通过。Web 当前没有测试文件，使用 `--passWithNoTests` 通过。
-- `docker compose config --quiet`：通过，只说明 Compose 配置能解析，不代表镜像或服务已成功运行。
-- `docker compose ps -a`：MySQL、Redis、Qdrant healthy；API 容器反复重启，Web 处于 Created，尚未对外提供服务。
-- API 容器日志报 `ERR_INVALID_PACKAGE_CONFIG`，指出镜像内 Prisma 包的 `package.json` 无效/为空；因此迁移命令尚未运行完成，API 健康检查失败，依赖 API 健康状态的 Web 也无法启动。
-- 尝试无缓存构建时，Docker 网络访问 Debian/npm/Prisma 下载源不稳定（出现 Debian `502`、npm/Prisma `ECONNRESET`）。这会阻止重新构建修复后的镜像。不要把网络错误误判为应用代码构建错误。
+- `pnpm build`：通过；API 与 Web 均完成构建。
+- `pnpm lint`：API 可通过，Web 模板排版警告已通过规则收敛后通过。
+- `pnpm test`：通过；API 现有 7 个 GitHub URL parser 测试通过，Web 无测试文件时脚本仍返回成功。
+- Vue 工作台已增加 API 健康状态、延迟和任务统计展示。
+- Docker Compose 已将 API 的强依赖收敛为 MySQL；Redis/Qdrant 不再阻断核心审核链路。
+- Docker API 镜像构建增加了 apt 重试和 Prisma 包完整性校验；完整 Docker 启动仍需 Docker Desktop daemon 正常运行。
 
-**结论**：可以说“本地代码构建、Lint 和已有测试通过；Docker 镜像运行链路当前有 Prisma 安装损坏及外部下载源不稳定问题，端到端启动还未通过”。不要说“Docker 一键启动已验证成功”。数据库卷仍保存数据，不要用 `docker compose down -v` 作为排错方式。
+结论应表述为：核心源码质量门禁已通过，Docker 配置已完成加固但当前环境的 Docker daemon 未启动，因此不能声称已现场验证成功启动和数据库迁移。
 
 ## 面试演示前检查
 
@@ -32,7 +31,7 @@
 
 ## 当前边界与可改进方向
 
-- **审核是同步的**：创建任务的 HTTP 请求等待 GitHub 和模型调用。后续可引入 BullMQ/worker、有限重试、幂等和取消机制，但这会带来最终一致性和部署复杂度。
+- **审核已改为异步队列**：创建任务立即返回 `QUEUED`，Redis 队列工作器或同进程内存回退异步执行。前端轮询状态；后续可增加分布式幂等、BullMQ、有限重试、取消和 SSE。
 - **不是自主 Agent，也没有 RAG**：模型路径是单次 JSON 格式的 Diff 审核；没有多步规划、工具调度、Embedding 或向量检索。
 - **规则覆盖很窄**：本地模式只检测少数 Diff 新增行模式。得分是按严重度扣分的简单启发式分数，并非经过校准的代码质量指标。
 - **输入有上限**：Diff 截取 40,000 字符；GitHub 文件列表请求最多 100 条；文件内容上限 1 MB。大型 PR 可能没有完整覆盖。
