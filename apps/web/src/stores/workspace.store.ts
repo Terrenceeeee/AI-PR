@@ -84,6 +84,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const prUrl = ref('');
   const apiStatus = ref<'checking' | 'connected' | 'degraded' | 'offline'>('checking');
   const apiLatencyMs = ref<number | null>(null);
+  let eventSource: EventSource | null = null;
 
   async function loadTasks(): Promise<void> {
     listLoading.value = true;
@@ -123,7 +124,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     taskLoading.value = true;
     selectedTask.value = null;
     try {
-      const { data } = await api.post<ReviewTask>('/review-tasks', { prUrl: value });
+      const idempotencyKey = `web-${crypto.randomUUID()}`;
+      const { data } = await api.post<ReviewTask>(
+        '/review-tasks',
+        { prUrl: value },
+        { headers: { 'Idempotency-Key': idempotencyKey } },
+      );
       prUrl.value = '';
       await loadTasks();
       await openTask(data.id);
@@ -138,6 +144,24 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     try {
       const { data } = await api.get<ReviewTask>(`/review-tasks/${id}`);
       selectedTask.value = data;
+      eventSource?.close();
+      const baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api';
+      const token = localStorage.getItem(TOKEN_KEY);
+      eventSource = new EventSource(
+        `${baseUrl}/review-tasks/${id}/events?access_token=${encodeURIComponent(token ?? '')}`,
+      );
+      eventSource.onmessage = (event) => {
+        const streamTask = JSON.parse(event.data as string) as ReviewTask;
+        selectedTask.value = streamTask;
+        if (
+          streamTask.status === 'SUCCEEDED' ||
+          streamTask.status === 'FAILED' ||
+          streamTask.status === 'CANCELLED'
+        ) {
+          eventSource?.close();
+          eventSource = null;
+        }
+      };
     } finally {
       detailLoading.value = false;
     }
@@ -153,6 +177,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function logout(): void {
+    eventSource?.close();
+    eventSource = null;
     localStorage.removeItem(TOKEN_KEY);
     user.value = null;
     tasks.value = [];

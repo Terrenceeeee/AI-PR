@@ -7,6 +7,7 @@ interface QueuedReview {
   taskId: string;
   prUrl: string;
   enqueuedAt: string;
+  attempts: number;
 }
 
 @Injectable()
@@ -25,8 +26,14 @@ export class ReviewQueueService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     const url = this.config.get<string>('REDIS_URL');
     if (url) {
-      this.redis = new Redis(url, { maxRetriesPerRequest: 1, enableReadyCheck: true, lazyConnect: true });
-      this.redis.on('error', (error) => this.logger.warn(`Redis queue unavailable: ${error.message}`));
+      this.redis = new Redis(url, {
+        maxRetriesPerRequest: 1,
+        enableReadyCheck: true,
+        lazyConnect: true,
+      });
+      this.redis.on('error', (error) =>
+        this.logger.warn(`Redis queue unavailable: ${error.message}`),
+      );
       try {
         await this.redis.connect();
       } catch {
@@ -44,7 +51,7 @@ export class ReviewQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async enqueue(taskId: string, prUrl: string): Promise<void> {
-    const job: QueuedReview = { taskId, prUrl, enqueuedAt: new Date().toISOString() };
+    const job: QueuedReview = { taskId, prUrl, enqueuedAt: new Date().toISOString(), attempts: 0 };
     if (this.redis) {
       await this.redis.lpush('pr-sentinel:review-queue', JSON.stringify(job));
     } else {
@@ -64,14 +71,40 @@ export class ReviewQueueService implements OnModuleInit, OnModuleDestroy {
         job = this.memoryQueue.shift() ?? null;
       }
       if (job) {
+        const lockKey = `pr-sentinel:processing:${job.taskId}`;
+        let locked = true;
+        if (this.redis) {
+          locked = (await this.redis.set(lockKey, '1', 'EX', 300, 'NX')) === 'OK';
+        }
+        if (!locked) return;
+
         try {
           await this.reviewEngine.run(job.taskId, job.prUrl);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'worker review failed';
-          this.logger.error(`Queued review ${job.taskId} failed: ${message}`);
-          if (this.redis) {
-            await this.redis.lpush('pr-sentinel:review-dead-letter', JSON.stringify({ ...job, error: message }));
+          const maxRetries = Number(this.config.get<string>('REVIEW_MAX_RETRIES') ?? 2);
+          job.attempts += 1;
+          if (job.attempts <= maxRetries) {
+            const delayMs = Math.min(30_000, 1000 * 2 ** (job.attempts - 1));
+            this.logger.warn(
+              `Queued review ${job.taskId} failed; retry ${job.attempts}/${maxRetries} in ${delayMs}ms`,
+            );
+            setTimeout(() => {
+              if (this.redis)
+                void this.redis.lpush('pr-sentinel:review-queue', JSON.stringify(job));
+              else this.memoryQueue.push(job);
+            }, delayMs);
+          } else {
+            this.logger.error(`Queued review ${job.taskId} exhausted retries: ${message}`);
+            if (this.redis) {
+              await this.redis.lpush(
+                'pr-sentinel:review-dead-letter',
+                JSON.stringify({ ...job, error: message }),
+              );
+            }
           }
+        } finally {
+          if (this.redis) await this.redis.del(lockKey);
         }
       }
     } finally {

@@ -26,7 +26,7 @@ docker compose ps //查看当前目录下 compose 管理的容器状态：是否
 ```
 
 出现错误就要及时排查，一般是在`config处/up -d 出现错误`，此时就要通过查询具体参数来确定错误位置，大概率出现`TcpTestSucceeded`false错误
-一般是**Docker配置错误了**，导致Qdrant拉取失败后Compose中断，而非这两个镜像本身有问题，一般是Docker里的网络代理配置错误或者是VPN的网络配置出了问题，需要在Docker Desktop内部进行配置，配置Proxies,获取`ipconfig`,为自身电脑的IP地址，而非它默认的，且需要在Docker Desktop栏和Container栏均输入`http://自己的IP地址:7890`，改完需要APPLY&RESTART，还需要在VPN软件中打开允许局域网连接，代理端口别变,而后在终端中重来一遍`pull qdrant/qdrant:v1.15.4`,就可以重新再来一遍`docker compose up -d`，然后继续执行即可.
+一般是**Docker配置错误了**，导致Qdrant拉取失败后Compose中断，而非这两个镜像本身有问题，一般是Docker里的网络代理配置错误或者是VPN的网络配置出了问题，需要在Docker Desktop内部进行配置，配置Proxies,获取`ipconfig`, 为自身电脑的IP地址，而非它默认的，且需要在Docker Desktop栏和Container栏均输入`http://自己的IP地址:7890`，改完需要APPLY&RESTART，还需要在VPN软件中打开允许局域网连接，代理端口别变,而后在终端中重来一遍`pull qdrant/qdrant:v1.15.4`,就可以重新再来一遍`docker compose up -d`，然后继续执行即可.
 3306端口一般会被MySQL服务占用，我们需要修改成宿主机的端口3307，只需要将修改API/根目录的端口即可，其他的别动，改完端口号需要返回根目录执行`docker compose up -d`,可以看到redis/mysql/qdrant全部都是状态healthy的，而后pnpm dev(启动前后端),**分别在不同的目录启动：前端Pnpm dev启动在web目录/总目录下，然后在网页中就可以看见是否有成功运行；检查后端就需要在api目录下进行输入pnpm dev，而后输出了`Mapped {/api/auth/register, POST} route Nest application successfully started`等的类似文本，而后在新的一个powershell终端中执行针对于特定功能的一系列测试**：
 
 `测试注册成功是否返回201`
@@ -258,7 +258,7 @@ export const CurrentUser = createParamDecorator(
 
 ### GitHub PR 访问
 
-`GithubService.parsePullRequestUrl()` 只接受规范的 HTTPS `github.com/{owner}/{repo}/pull/{number}` 链接，并拒绝用户名、密码、端口、错误路径和非正数 PR 编号。用户输入不会成为 HTTP 请求主机；服务端固定请求 `https://api.github.com`，可附加服务端 `GITHUB_TOKEN`。
+`GithubService.parsePullRequestUrl()` 只接受规范的 HTTPS `github.com/{owner}/{repo}/pull/{number}` 链接，并拒绝用户名、密码、端口、错误路径和非正数 PR 编编号。用户输入不会成为 HTTP 请求主机；服务端固定请求 `https://api.github.com`，可附加服务端 `GITHUB_TOKEN`。
 
 GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将不可达、超时、404、服务端错误和速率限制分别映射为 API 异常；GitHub 速率限制转为 429 并尽可能返回等待秒数。
 
@@ -293,19 +293,19 @@ GitHub 请求设置 API 版本、Accept 和 User-Agent，超时为 15 秒。将�
 
 ## 4. API 路由清单
 
-| 方法 | 路由                                     | 认证 | 用途                                          |
-| ---- | ---------------------------------------- | ---- | --------------------------------------------- |
-| POST | `/api/auth/register`                     | 否   | 创建账户并返回脱敏用户信息                    |
-| POST | `/api/auth/login`                        | 否   | 校验密码并签发 JWT                            |
-| GET  | `/api/auth/me`                           | 是   | 验证 Token 并获取当前用户                     |
-| POST | `/api/github/pull-requests/preview`      | 是   | 获取 PR 元数据、Diff 和最多 100 个文件 patch  |
-| POST | `/api/github/pull-requests/file-content` | 是   | 读取 PR 变更列表中的受限文本文件              |
-| POST | `/api/review-tasks`                      | 是   | 创建限流受控的异步审核任务                        |
-| GET  | `/api/review-tasks`                      | 是   | 查询当前用户任务分页列表                      |
-| GET  | `/api/review-tasks/:id`                  | 是   | 查询当前用户任务和最新报告                    |
-| PATCH | `/api/review-tasks/reports/:reportId/review` | 是 | 保存报告人工复核状态和说明 |
-| GET  | `/api/health/live`                       | 否   | 进程存活检查，不检查外部服务                  |
-| GET  | `/api/health/ready`                      | 否   | 检查 MySQL、Redis、Qdrant；任一不可用返回 503 |
+| 方法  | 路由                                         | 认证 | 用途                                          |
+| ----- | -------------------------------------------- | ---- | --------------------------------------------- |
+| POST  | `/api/auth/register`                         | 否   | 创建账户并返回脱敏用户信息                    |
+| POST  | `/api/auth/login`                            | 否   | 校验密码并签发 JWT                            |
+| GET   | `/api/auth/me`                               | 是   | 验证 Token 并获取当前用户                     |
+| POST  | `/api/github/pull-requests/preview`          | 是   | 获取 PR 元数据、Diff 和最多 100 个文件 patch  |
+| POST  | `/api/github/pull-requests/file-content`     | 是   | 读取 PR 变更列表中的受限文本文件              |
+| POST  | `/api/review-tasks`                          | 是   | 创建限流受控的异步审核任务                    |
+| GET   | `/api/review-tasks`                          | 是   | 查询当前用户任务分页列表                      |
+| GET   | `/api/review-tasks/:id`                      | 是   | 查询当前用户任务和最新报告                    |
+| PATCH | `/api/review-tasks/reports/:reportId/review` | 是   | 保存报告人工复核状态和说明                    |
+| GET   | `/api/health/live`                           | 否   | 进程存活检查，不检查外部服务                  |
+| GET   | `/api/health/ready`                          | 否   | 检查 MySQL、Redis、Qdrant；任一不可用返回 503 |
 
 ## 5. 前端交互实现
 
@@ -395,4 +395,4 @@ sequenceDiagram
 - Docker Compose 已将核心审核链路调整为只强依赖 MySQL；Redis/Qdrant 不再阻断前后端和审核主流程。
 - 本机构建、类型检查、Lint 与现有测试已形成自动质量门禁。
 
-剩余生产化能力主要包括：分布式幂等与重试、SSE/实时推送、向量检索、OAuth、多租户凭据隔离、可观测性、备份恢复演练和更完整的安全审计。当前异步队列、提交限流、人工复核和 Agent step trace 已具备 MVP 闭环。
+已完成分布式幂等键持久化、Redis 处理锁、指数退避重试和 SSE 实时任务流。剩余生产化能力主要包括：向量检索、OAuth、多租户凭据隔离、可观测性、备份恢复演练和更完整的安全审计。当前异步队列、提交限流、人工复核和 Agent step trace 已具备 MVP 闭环。

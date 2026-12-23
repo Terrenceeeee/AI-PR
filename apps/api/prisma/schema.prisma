@@ -86,6 +86,7 @@ model ReviewTask {
   id                String           @id @default(uuid()) @db.Char(36)
   userId            String           @map("user_id") @db.Char(36)
   prUrl             String           @map("pr_url") @db.VarChar(2048)
+  idempotencyKey    String?          @map("idempotency_key") @db.VarChar(128)
   repositoryOwner   String           @map("repository_owner") @db.VarChar(100)
   repositoryName    String           @map("repository_name") @db.VarChar(100)
   pullRequestNumber Int              @map("pull_request_number")
@@ -102,6 +103,7 @@ model ReviewTask {
   runs    AgentRun[]
   reports ReviewReport[]
 
+  @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([repositoryOwner, repositoryName, pullRequestNumber])
@@ -152,21 +154,21 @@ model AgentEvent {
 }
 
 model ReviewReport {
-  id               String   @id @default(uuid()) @db.Char(36)
-  reviewTaskId     String   @map("review_task_id") @db.Char(36)
-  runId            String   @unique @map("run_id") @db.Char(36)
-  summary          String   @db.Text
-  overallScore     Int      @map("overall_score")
-  findingCount     Int      @default(0) @map("finding_count")
-  model            String?  @db.VarChar(100)
-  promptTokens     Int      @default(0) @map("prompt_tokens")
-  completionTokens Int      @default(0) @map("completion_tokens")
-  estimatedCost    Decimal  @default(0) @map("estimated_cost") @db.Decimal(12, 6)
+  id               String             @id @default(uuid()) @db.Char(36)
+  reviewTaskId     String             @map("review_task_id") @db.Char(36)
+  runId            String             @unique @map("run_id") @db.Char(36)
+  summary          String             @db.Text
+  overallScore     Int                @map("overall_score")
+  findingCount     Int                @default(0) @map("finding_count")
+  model            String?            @db.VarChar(100)
+  promptTokens     Int                @default(0) @map("prompt_tokens")
+  completionTokens Int                @default(0) @map("completion_tokens")
+  estimatedCost    Decimal            @default(0) @map("estimated_cost") @db.Decimal(12, 6)
   reviewStatus     ReportReviewStatus @default(PENDING) @map("review_status")
-  reviewNote       String?  @map("review_note") @db.Text
-  reviewedBy       String?  @map("reviewed_by") @db.Char(36)
-  reviewedAt       DateTime? @map("reviewed_at")
-  createdAt        DateTime @default(now()) @map("created_at")
+  reviewNote       String?            @map("review_note") @db.Text
+  reviewedBy       String?            @map("reviewed_by") @db.Char(36)
+  reviewedAt       DateTime?          @map("reviewed_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
 
   reviewTask ReviewTask      @relation(fields: [reviewTaskId], references: [id], onDelete: Cascade)
   run        AgentRun        @relation(fields: [runId], references: [id], onDelete: Cascade)

@@ -1,4 +1,17 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Sse,
+  UseGuards,
+} from '@nestjs/common';
+import { Observable } from 'rxjs';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -16,9 +29,15 @@ export class ReviewTasksController {
   @Post()
   create(
     @CurrentUser() user: AuthenticatedUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body(new ZodValidationPipe(createReviewTaskSchema)) input: CreateReviewTaskDto,
   ) {
-    return this.reviewTasksService.create(user.id, input);
+    if (idempotencyKey && !/^[-A-Za-z0-9_.]{16,128}$/.test(idempotencyKey)) {
+      throw new BadRequestException(
+        'Idempotency-Key must contain 16-128 letters, digits, dots, underscores or hyphens',
+      );
+    }
+    return this.reviewTasksService.create(user.id, input, idempotencyKey);
   }
 
   @Get()
@@ -41,5 +60,39 @@ export class ReviewTasksController {
     @Body(new ZodValidationPipe(reviewReportSchema)) input: ReviewReportDto,
   ) {
     return this.reviewTasksService.reviewReport(user.id, reportId, input);
+  }
+
+  @Sse(':id/events')
+  events(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+  ): Observable<MessageEvent> {
+    return new Observable<MessageEvent>((subscriber) => {
+      let stopped = false;
+      const poll = async () => {
+        if (stopped) return;
+        try {
+          const task = await this.reviewTasksService.findMineById(user.id, id);
+          subscriber.next({ data: task } as MessageEvent);
+          if (
+            task.status === 'SUCCEEDED' ||
+            task.status === 'FAILED' ||
+            task.status === 'CANCELLED'
+          ) {
+            stopped = true;
+            subscriber.complete();
+          }
+        } catch (error) {
+          stopped = true;
+          subscriber.error(error);
+        }
+      };
+      void poll();
+      const timer = setInterval(() => void poll(), 1000);
+      return () => {
+        stopped = true;
+        clearInterval(timer);
+      };
+    });
   }
 }

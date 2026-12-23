@@ -34,7 +34,19 @@ export class ReviewTasksService {
     private readonly rateLimit: SubmissionRateLimitService,
   ) {}
 
-  async create(userId: string, input: CreateReviewTaskDto): Promise<ReviewTaskResponse> {
+  async create(
+    userId: string,
+    input: CreateReviewTaskDto,
+    idempotencyKey?: string,
+  ): Promise<ReviewTaskResponse> {
+    if (idempotencyKey) {
+      const existing = await this.prisma.reviewTask.findFirst({
+        where: { userId, idempotencyKey },
+        select: reviewTaskSelect,
+      });
+      if (existing) return existing as ReviewTaskResponse;
+    }
+
     await this.rateLimit.check(userId);
     const pullRequest = await this.githubService.getPullRequest(input.prUrl);
     const parsed = this.githubService.parsePullRequestUrl(input.prUrl);
@@ -46,6 +58,7 @@ export class ReviewTasksService {
         repositoryName: parsed.repository,
         pullRequestNumber: pullRequest.number,
         title: pullRequest.title,
+        idempotencyKey,
         status: 'QUEUED',
       },
       select: reviewTaskSelect,
@@ -65,7 +78,15 @@ export class ReviewTasksService {
         select: {
           ...reviewTaskSelect,
           reports: {
-            select: { id: true, overallScore: true, findingCount: true, model: true, reviewStatus: true, reviewNote: true, reviewedAt: true },
+            select: {
+              id: true,
+              overallScore: true,
+              findingCount: true,
+              model: true,
+              reviewStatus: true,
+              reviewNote: true,
+              reviewedAt: true,
+            },
             orderBy: { createdAt: 'desc' },
             take: 1,
           },
@@ -84,10 +105,22 @@ export class ReviewTasksService {
         ...reviewTaskSelect,
         runs: {
           select: {
-            id: true, attempt: true, status: true, currentStep: true, maxSteps: true, tokensUsed: true,
-            estimatedCost: true, checkpoint: true, errorCode: true, errorMessage: true,
-            startedAt: true, finishedAt: true,
-            events: { select: { sequence: true, type: true, step: true, payload: true, createdAt: true }, orderBy: { sequence: 'asc' } },
+            id: true,
+            attempt: true,
+            status: true,
+            currentStep: true,
+            maxSteps: true,
+            tokensUsed: true,
+            estimatedCost: true,
+            checkpoint: true,
+            errorCode: true,
+            errorMessage: true,
+            startedAt: true,
+            finishedAt: true,
+            events: {
+              select: { sequence: true, type: true, step: true, payload: true, createdAt: true },
+              orderBy: { sequence: 'asc' },
+            },
           },
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -109,9 +142,18 @@ export class ReviewTasksService {
             createdAt: true,
             findings: {
               select: {
-                id: true, severity: true, category: true, title: true, description: true,
-                filePath: true, startLine: true, endLine: true, codeSnippet: true, suggestion: true,
-                confidence: true, evidence: true,
+                id: true,
+                severity: true,
+                category: true,
+                title: true,
+                description: true,
+                filePath: true,
+                startLine: true,
+                endLine: true,
+                codeSnippet: true,
+                suggestion: true,
+                confidence: true,
+                evidence: true,
               },
               orderBy: [{ severity: 'desc' }, { createdAt: 'asc' }],
             },

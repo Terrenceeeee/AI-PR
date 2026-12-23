@@ -12,6 +12,12 @@ import { SubmissionRateLimitService } from './submission-rate-limit.service';
 @Module({
   imports: [AuthModule, GithubModule, UsersModule],
   controllers: [ReviewTasksController],
-  providers: [ReviewTasksService, ReviewEngineService, ReviewQueueService, SubmissionRateLimitService, JwtAuthGuard],
+  providers: [
+    ReviewTasksService,
+    ReviewEngineService,
+    ReviewQueueService,
+    SubmissionRateLimitService,
+    JwtAuthGuard,
+  ],
 })
 export class ReviewTasksModule {}

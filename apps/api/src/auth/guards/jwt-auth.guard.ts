@@ -54,6 +54,10 @@ export class JwtAuthGuard implements CanActivate {
     return true;
   }
   private extractBearerToken(request: Request): string | undefined {
+    const queryToken =
+      typeof request.query.access_token === 'string' ? request.query.access_token : undefined;
+    if (queryToken) return queryToken;
+
     const authorization = request.headers.authorization;
 
     if (!authorization) {

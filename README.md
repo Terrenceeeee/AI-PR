@@ -11,7 +11,7 @@
 - ✅ 本机质量门禁已覆盖 build、lint 与测试；API 的 GitHub URL 单元测试覆盖有效地址、假域名、Issue 路径和非法 PR 编号。
 - ✅ Docker Compose 提供一键启动入口；API 核心启动只依赖 MySQL，Redis/Qdrant 不再阻断代码审核主链路。
 
-> **当前能力**：审核已通过 Redis/in-process 异步队列执行；提交包含用户级限流；报告支持人工复核；完整运行步骤和 LLM 请求事件可追踪。
+> **当前能力**：审核通过 Redis/in-process 异步队列执行，支持幂等提交、分布式处理锁、指数退避重试和 SSE 实时状态；提交包含用户级限流；报告支持人工复核；完整运行步骤和 LLM 请求事件可追踪。
 
 PR Sentinel 是一个面向实习生面试展示的 GitHub Pull Request 审核 MVP。用户注册/登录后提交 PR 地址，服务端读取 PR 元数据和 Diff，执行有限规则检查或调用 OpenAI-compatible Chat Completions，最后将任务、运行、事件、报告和问题保存到 MySQL，并在 Vue 页面查看结果。
 
@@ -130,6 +130,8 @@ OPENAI_MODEL=gpt-4o-mini
 - `POST /api/review-tasks`，Body `{ "prUrl": "https://github.com/owner/repo/pull/123" }`。先做用户提交限流并读取 PR 元数据，再创建 `QUEUED` 任务、异步入队执行。
 - `GET /api/review-tasks?page=1&pageSize=20` — 当前用户的任务列表。
 - `GET /api/review-tasks/:id` — 当前用户的任务详情、最新报告和 Agent event trace。
+- `GET /api/review-tasks/:id/events` — SSE 实时推送任务状态；可携带 `access_token` 查询参数用于浏览器 EventSource。
+- 创建任务请求可附加 `Idempotency-Key: 唯一键`；同用户重复提交会返回原任务。
 - `POST /api/github/pull-requests/preview` — 返回 PR 元数据、Diff、最多 100 个变更文件 patch。
 - `POST /api/github/pull-requests/file-content` — 读取该 PR 变更列表内、未删除且不超过 1 MB 的文件。
 - `PATCH /api/review-tasks/reports/:reportId/review` — 人工复核报告，Body `{ "status": "APPROVED|REJECTED|NEEDS_CHANGES", "note": "可选说明" }`。

@@ -20,6 +20,7 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       REVIEW_SUBMISSION_LIMIT: ${REVIEW_SUBMISSION_LIMIT:-10}
       REVIEW_SUBMISSION_WINDOW_SECONDS: ${REVIEW_SUBMISSION_WINDOW_SECONDS:-3600}
+      REVIEW_MAX_RETRIES: ${REVIEW_MAX_RETRIES:-2}
     depends_on:
       mysql:
         condition: service_healthy

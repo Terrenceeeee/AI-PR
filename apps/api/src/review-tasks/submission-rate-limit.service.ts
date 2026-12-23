@@ -20,7 +20,9 @@ export class SubmissionRateLimitService {
 
   async check(userId: string): Promise<void> {
     const limit = Number(this.config.get<string>('REVIEW_SUBMISSION_LIMIT') ?? 10);
-    const windowSeconds = Number(this.config.get<string>('REVIEW_SUBMISSION_WINDOW_SECONDS') ?? 3600);
+    const windowSeconds = Number(
+      this.config.get<string>('REVIEW_SUBMISSION_WINDOW_SECONDS') ?? 3600,
+    );
     const key = `pr-sentinel:submit:${userId}`;
     let count: number;
 
@@ -46,7 +48,10 @@ export class SubmissionRateLimitService {
     existing.count += 1;
     if (existing.count > limit) {
       throw new HttpException(
-        { message: 'Review submission limit exceeded', retryAfterSeconds: Math.ceil((existing.expiresAt - now) / 1000) },
+        {
+          message: 'Review submission limit exceeded',
+          retryAfterSeconds: Math.ceil((existing.expiresAt - now) / 1000),
+        },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
